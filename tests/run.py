@@ -139,7 +139,7 @@ def test_user_utils():
     print(copied[-1])
     assert copied[-1] == "\n".join((
         "Name: Ada L\\_ove", "Username: @ada", "Profile ID (client): `42`", "Profile ID (bot): `42`",
-        "Profile Link (exDesktop): tg://chat?id=42", "Profile Link (Android): tg://openmessage?user_id=42",
+        "Profile Link (Android): tg://openmessage?user_id=42",
         "Profile Link (iPhone): tg://user?id=42", "Public Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
         "> \\*Engines\\*"))
     extera_host.set_setting(record.id, "phone", True)
@@ -172,12 +172,12 @@ def test_deep_links():
             extera_host._menu_click({"id": item["id"], "context": {"dialog_id": dialog, "message_id": ident}})
             result[item["text"]] = copied.pop()
         return result
-    for dialog, link in ((42, "tg://chat?id=42"), (-1234567890, "https://t.me/c/1234567890/1"), (-5, "tg://chat?id=-5")):
+    for dialog, link in ((42, "tg://openmessage?user_id=42"), (-1234567890, "https://t.me/c/1234567890/1"), (-5, "tg://chat?id=-5")):
         for kind in ("PROFILE_ACTION_MENU", "CHAT_ACTION_MENU"):
             click(kind, dialog, "Copy Link")
             assert copied.pop() == link
     message(-1234567890, 9, "channel")
-    assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://chat?id=42"}
+    assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://openmessage?user_id=42"}
     message(-1234567890, 10, "channel", out=True)
     assert menu(-1234567890, 10) == {}, "no link to yourself"
     message(-5, 11, "chat", fwd_from_id=-777, fwd_msg_id=30, sender_id=-1234567890)
@@ -185,18 +185,30 @@ def test_deep_links():
     message(42, 12, "user", fwd_from_id=-1234567890, fwd_msg_id=31)
     assert menu(42, 12) == {"Copy Original Link": "https://t.me/c/1234567890/31"}
     message(42, 13, "user", fwd_from_id=43)
-    assert menu(42, 13) == {"Copy Original Link": "tg://chat?id=43"}
+    assert menu(42, 13) == {"Copy Original Link": "tg://openmessage?user_id=43"}
     message(42, 14, "user", fwd_date=1700000000)
     assert menu(42, 14) == {}, "the source is hidden"
     message(-777, 15, "channel", post=True, sender_id=-777)
     assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15"}
-    for app, link in ((1, "tg://openmessage?user_id=42"), (2, "tg://user?id=42")):
-        extera_host.set_setting(record.id, "link_app", app)
-        assert menu(-1234567890, 9) == {"Copy Sender Link": link}
+    extera_host.set_setting(record.id, "link_app", 1)
+    assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://user?id=42"}
+
+    def follow(host, **query):
+        opened.clear()
+        handled = extera_host._event({"type": "intent", "before": True, "context": {
+            "url": "tg://" + host, "scheme": "tg", "host": host, "path": "", "query_args": query}})
+        return handled, list(opened)
+    ada = (True, ["tg://resolve?domain=ada"])
+    assert follow("user", id="42") == ada and follow("openmessage", user_id="42") == ada
+    assert follow("user", id="43") == (True, []), "nobody to open without a username"
+    assert follow("user", id="x") == (False, []) and follow("openmessage", chat_id="5") == (False, [])
+    assert follow("resolve", domain="ada") == (False, []), "other links stay untouched"
+    extera_host.set_setting(record.id, "open_links", False)
+    assert follow("user", id="42") == (False, [])
     extera_host.set_setting(record.id, "sender", False)
     assert menu(-1234567890, 9) == {}
     settings = record.instance.create_settings()
-    assert len(settings) == 10
+    assert len(settings) == 11
     with extera_host._plugin_context(record.id):
         settings[1].on_change(False)
     assert not extera_host._menu_list({"type": "PROFILE_ACTION_MENU"}) and extera_host._menu_list({"type": "CHAT_ACTION_MENU"})

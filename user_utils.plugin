@@ -17,7 +17,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.5.1"
+__version__ = "1.5.2"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -30,7 +30,7 @@ __permissions__ = ["ui", "messages.read", "hooks"]
 
 PATTERNS = {
     # No link by id opens in every app, so each one gets its own.
-    "user_links": {"exDesktop": "tg://chat?id=%d", "Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
+    "user_links": {"Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
     "channel_link": "https://t.me/c/%d/1",
     "group_link": "tg://chat?id=-%d",
     "public_link": "https://t.me/%s",

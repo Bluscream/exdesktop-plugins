@@ -1,16 +1,18 @@
 # -*- mode: python -*-
-"""Adds Copy Link entries where Telegram has none: profiles, chats, message senders and forwards."""
+"""Adds Copy Link entries where Telegram has none, and opens links to people by id, which exDesktop cannot do itself."""
 
 from android_utils import copy_to_clipboard
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import get_messages_controller
 from hook_utils import find_class
+from intents import IntentsManager
+from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.0.0"
-__description__ = "Adds Copy Link entries where Telegram has none: profiles, chats, message senders, the source of forwards, and message links by id."
+__version__ = "1.1.0"
+__description__ = "Adds Copy Link entries where Telegram has none: profiles, chats, message senders, the source of forwards, and message links by id. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
 __category__ = "utilities"
@@ -18,11 +20,13 @@ __desktop__ = True
 __desktop_os__ = "windows"
 __desktop_min_version__ = "7.5.4.1"
 __requirements__ = []
-__permissions__ = ["ui", "messages.read", "hooks"]
+__permissions__ = ["ui", "messages.read", "hooks", "intents"]
 
 PATTERNS = {
     # No link by id opens in every app, so each one gets its own.
-    "user_links": {"exDesktop": "tg://chat?id=%d", "Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
+    "user_links": {"Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
+    # The same links as they arrive when somebody clicks one: host and the parameter with the id
+    "user_hosts": {"openmessage": "user_id", "user": "id"},
     "group_link": "tg://chat?id=-%d",
     "private_post": "https://t.me/c/%d/%d",
     "public_post": "https://t.me/%s/%d",
@@ -57,6 +61,22 @@ class DeepLinksPlugin(BasePlugin):
         chat = find_class(PATTERNS["chat_screen"])
         self.hook_all_methods(chat, "fillMessageMenu", after=self._fill)
         self.hook_all_methods(chat, "processSelectedOption", before=self._picked)
+        for host, name in PATTERNS["user_hosts"].items():
+            self.add_intent_hook(IntentsManager.HandlerInfo(
+                lambda query_args, name=name: self._open_user(query_args[name]),
+                scheme="tg", host=host, required_path_args_names=[name]))
+
+    def _open_user(self, user_id):
+        """Open somebody by username, because exDesktop has no way to open a person by id."""
+        if not self.get_setting("open_links", True) or not user_id.isdigit():
+            return False
+        controller = get_messages_controller()
+        user = controller.getUser(int(user_id))
+        if user is not None and user.username:
+            controller.openByUserName(user.username)
+        else:
+            BulletinHelper.show_info("exDesktop can only open people it knows and who have a username.")
+        return True
 
     def _show_menu(self, key, menu, enabled):
         item = self._menus.pop(key, None)
@@ -132,5 +152,7 @@ class DeepLinksPlugin(BasePlugin):
             *[Switch(key=key, text=name, default=True, subtext=about) for key, _, name, about in MESSAGE_LINKS],
             Header(text="Links to people"),
             Selector(key="link_app", text="Open in", default=0, items=list(PATTERNS["user_links"])),
+            Switch(key="open_links", text="Open such links in exDesktop", default=True,
+                   subtext="Works for people who have a username."),
             Divider(text="No link by id opens in every app, and the app must have seen that person before."),
         ]
