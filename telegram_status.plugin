@@ -21,7 +21,7 @@ from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "telegram_status"
 __name__ = "Telegram Status"
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 __description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -45,6 +45,8 @@ DOWN = ("🔴", "Down")
 CONNECTION = {1: "Connecting", 2: "No network", 3: "Connected", 4: "Connecting to the proxy", 5: "Updating"}
 COMMANDS = ".status, .tgstatus"
 STALE_SECONDS = 1800
+ATTEMPTS = 3
+RETRY_SECONDS = 1
 GENERAL_TOPIC = 1
 # Color and square for pings below each limit in milliseconds. Messages cannot have colored text, hence the squares.
 PING_LEVELS = ((80, 0xFF5DC26A, "🟩"), (150, 0xFFE5A64E, "🟧"), (float("inf"), 0xFFE05A5A, "🟥"))
@@ -162,12 +164,23 @@ class CenterView(LinearLayout):
             view.setTextColor(ping_level(ping)[0])
 
 
+def download():
+    """The status feed. A dropped connection is common enough to try again before giving up."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            response = requests.get(PATTERNS["status_url"], timeout=10)
+            response.raise_for_status()
+            return response.json()
+        except requests.ConnectionError:
+            if attempt == ATTEMPTS:
+                raise
+            time.sleep(RETRY_SECONDS)
+
+
 def fetch(with_own):
     with ThreadPoolExecutor(len(DATACENTERS)) as pool:
         pings = {dc: pool.submit(measure, server) for dc, (_, server) in DATACENTERS.items()} if with_own else {}
-        response = requests.get(PATTERNS["status_url"], timeout=10)
-        response.raise_for_status()
-        return Report(response.json(), {dc: ping.result() for dc, ping in pings.items()})
+        return Report(download(), {dc: ping.result() for dc, ping in pings.items()})
 
 
 class TelegramStatusPlugin(BasePlugin):
@@ -182,7 +195,7 @@ class TelegramStatusPlugin(BasePlugin):
             try:
                 report = fetch(with_own)
             except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
-                self.log("The status could not be loaded: %s" % type(e).__name__)
+                self.log("The status could not be loaded: %s: %s" % (type(e).__name__, str(e)[:300]))
                 report = None
             run_on_ui_thread(lambda: done(report))
         threading.Thread(target=work, name="telegram-status", daemon=True).start()

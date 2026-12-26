@@ -112,6 +112,29 @@ def test_failure_sends_nothing():
         assert not sent and "nothing was sent" in toasts[-1]
 
 
+def test_dropped_connection_is_retried():
+    module.RETRY_SECONDS = 0
+    calls = []
+    real_get = module.requests.get
+
+    def get(*args, **kwargs):
+        calls.append(1)
+        if len(calls) < 3:
+            raise module.requests.ConnectionError("reset")
+        return types.SimpleNamespace(raise_for_status=lambda: None, json=lambda: DATA)
+    module.requests.get = get
+    try:
+        assert len(real_fetch(False).centers) == 5 and len(calls) == 3
+        module.requests.get = lambda *args, **kwargs: (_ for _ in ()).throw(module.requests.ConnectionError("reset"))
+        try:
+            real_fetch(False)
+            raise AssertionError("a lasting failure must surface")
+        except module.requests.ConnectionError:
+            pass
+    finally:
+        module.requests.get = real_get
+
+
 def test_window():
     module.fetch = lambda own: module.Report(DATA, {1: 116, 2: 14, 3: 111, 4: None, 5: 163})
     shown = []
