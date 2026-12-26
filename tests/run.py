@@ -167,6 +167,7 @@ def test_user_utils():
 
 def test_deep_links():
     copied.clear()
+    first_log = len(logs)
     PEERS[-777] = {"type": "channel", "bare_id": "777", "name": "News", "username": "news"}
     messages = {}
     extera.message_info = lambda dialog, ident: json.dumps(messages.get((dialog, ident), {}))
@@ -182,20 +183,42 @@ def test_deep_links():
             extera_host._menu_click({"id": item["id"], "context": {"peer": dialog, "message_id": ident}})
             result[item["text"]] = copied.pop()
         return result
-    for dialog, link in ((42, "tg://openmessage?user_id=42"), (-1234567890, "https://t.me/c/1234567890/1"), (-5, "tg://chat?id=-5")):
+    def profile_menu():
+        return [i["text"] for i in extera_host._menu_list({"type": "PROFILE_ACTION_MENU"})]
+
+    def change(index, value):
+        extera_host._settings_items(record.id)
+        extera_host._setting_changed({"id": record.id, "index": index, "value": value})
+    assert profile_menu() == ["Copy Link", "Copy Deeplink", "Copy Public Link", "Copy Public Deeplink",
+                              "Copy Phone Link", "Copy Phone Deeplink"], "each deeplink sits below its link"
+    for dialog, link, deeplink in ((42, "tg://openmessage?user_id=42", "tg://openmessage?user_id=42"),
+                                   (-1234567890, "https://t.me/c/1234567890/1", "tg://privatepost?channel=1234567890&post=1"),
+                                   (-5, "tg://chat?id=-5", "tg://chat?id=-5")):
         for kind in ("PROFILE_ACTION_MENU", "CHAT_ACTION_MENU"):
             click(kind, dialog, "Copy Link")
             assert copied.pop() == link
+            click(kind, dialog, "Copy Deeplink")
+            assert copied.pop() == deeplink
     for dialog, text, link in ((42, "Copy Public Link", "https://t.me/ada?profile"), (-777, "Copy Public Link", "https://t.me/news"),
-                               (42, "Copy Phone Link", "https://t.me/+491701234567?profile")):
+                               (42, "Copy Phone Link", "https://t.me/+491701234567?profile"),
+                               (42, "Copy Public Deeplink", "tg://resolve?domain=ada&profile"),
+                               (-777, "Copy Public Deeplink", "tg://resolve?domain=news"),
+                               (42, "Copy Phone Deeplink", "tg://resolve?phone=491701234567&profile")):
         click("PROFILE_ACTION_MENU", dialog, text)
         assert copied.pop() == link
-    for dialog, text in ((43, "Copy Public Link"), (43, "Copy Phone Link"), (-5, "Copy Public Link"), (-5, "Copy Phone Link")):
+    for dialog, text in ((43, "Copy Public Link"), (43, "Copy Phone Link"), (-5, "Copy Public Link"), (-5, "Copy Phone Link"),
+                         (43, "Copy Public Deeplink"), (-5, "Copy Phone Deeplink")):
         click("PROFILE_ACTION_MENU", dialog, text)
         assert not copied, "nothing to copy"
     PEERS[-888] = {"type": "channel", "bare_id": "888", "name": "Forum", "megagroup": True, "forum": True}
     message(-888, 16, "channel", topic_id=4)
-    assert menu(-888, 16) == {"Copy Sender Link": "tg://openmessage?user_id=42", "Copy Topic Link": "https://t.me/c/888/4"}
+    assert list(menu(-888, 16).items()) == [
+        ("Copy Sender Link", "tg://openmessage?user_id=42"), ("Copy Topic Link", "https://t.me/c/888/4"),
+        ("Copy Topic Deeplink", "tg://privatepost?channel=888&post=4")], "no deeplink entry for a link that already is one"
+    PEERS[-889] = {"type": "channel", "bare_id": "889", "name": "Open forum", "username": "forum", "megagroup": True, "forum": True}
+    message(-889, 16, "channel", topic_id=4, out=True)
+    assert menu(-889, 16) == {"Copy Topic Link": "https://t.me/forum/4", "Copy Topic Deeplink": "tg://resolve?domain=forum&post=4",
+                              "Copy ID Link": "https://t.me/c/889/16", "Copy ID Deeplink": "tg://privatepost?channel=889&post=16"}
     message(-1234567890, 17, "channel", topic_id=1)
     assert "Copy Topic Link" not in menu(-1234567890, 17), "groups without topics report topic 1"
     message(-1234567890, 9, "channel")
@@ -203,15 +226,24 @@ def test_deep_links():
     message(-1234567890, 10, "channel", out=True)
     assert menu(-1234567890, 10) == {}, "no link to yourself"
     message(-5, 11, "chat", fwd_from_id=-777, fwd_msg_id=30, sender_id=-1234567890)
-    assert menu(-5, 11) == {"Copy Original Link": "https://t.me/news/30", "Copy Sender Link": "https://t.me/c/1234567890/1"}
+    assert list(menu(-5, 11).items()) == [
+        ("Copy Original Link", "https://t.me/news/30"), ("Copy Original Deeplink", "tg://resolve?domain=news&post=30"),
+        ("Copy Sender Link", "https://t.me/c/1234567890/1"), ("Copy Sender Deeplink", "tg://privatepost?channel=1234567890&post=1")]
     message(42, 12, "user", fwd_from_id=-1234567890, fwd_msg_id=31)
-    assert menu(42, 12) == {"Copy Original Link": "https://t.me/c/1234567890/31"}
+    assert menu(42, 12) == {"Copy Original Link": "https://t.me/c/1234567890/31",
+                            "Copy Original Deeplink": "tg://privatepost?channel=1234567890&post=31"}
     message(42, 13, "user", fwd_from_id=43)
     assert menu(42, 13) == {"Copy Original Link": "tg://openmessage?user_id=43"}
     message(42, 14, "user", fwd_date=1700000000)
     assert menu(42, 14) == {}, "the source is hidden"
     message(-777, 15, "channel", post=True, sender_id=-777)
-    assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15"}
+    assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15", "Copy ID Deeplink": "tg://privatepost?channel=777&post=15"}
+    change(11, False)
+    assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15"}, "one switch turns every deeplink off"
+    assert profile_menu() == ["Copy Link", "Copy Public Link", "Copy Phone Link"]
+    assert [i["text"] for i in extera_host._menu_list({"type": "CHAT_ACTION_MENU"})] == ["Copy Link"]
+    change(11, True)
+    assert "Copy ID Deeplink" in menu(-777, 15) and len(profile_menu()) == 6
     extera_host.set_setting(record.id, "link_app", 1)
     assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://user?id=42"}
 
@@ -235,12 +267,13 @@ def test_deep_links():
     assert follow("user", id="42") == (False, [])
     extera_host.set_setting(record.id, "sender", False)
     assert menu(-1234567890, 9) == {}
-    settings = record.instance.create_settings()
-    assert len(settings) == 14
-    with extera_host._plugin_context(record.id):
-        settings[1].on_change(False)
-    assert [i["text"] for i in extera_host._menu_list({"type": "PROFILE_ACTION_MENU"})] == ["Copy Public Link", "Copy Phone Link"]
-    assert extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
+    assert len(record.instance.create_settings()) == 16
+    change(1, False)
+    assert profile_menu() == ["Copy Public Link", "Copy Public Deeplink", "Copy Phone Link", "Copy Phone Deeplink"], \
+        "the switch of an entry turns off both of its versions"
+    assert [i["text"] for i in extera_host._menu_list({"type": "CHAT_ACTION_MENU"})] == ["Copy Link", "Copy Deeplink"]
+    failures = [line for line in logs[first_log:] if "failed" in line]
+    assert not failures, "the host only logs what goes wrong in a hook: %s" % failures
     extera_host._deactivate(record)
 
 

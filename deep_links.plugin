@@ -12,8 +12,8 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.2.1"
-__description__ = "Adds Copy Link entries where Telegram has none: profiles, chats, message senders, topics, the source of forwards, and message links by id. Also opens links to people by id."
+__version__ = "1.3.0"
+__description__ = "Adds Copy Link and Copy Deeplink entries where Telegram has none: profiles, chats, message senders, topics, the source of forwards, and message links by id. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
 __category__ = "utilities"
@@ -29,14 +29,15 @@ PATTERNS = {
     # The same links as they arrive when somebody clicks one: host and the parameter with the id
     "chat_host": "openmessage",
     "user_hosts": {"openmessage": "user_id", "user": "id"},
-    "group_link": "tg://chat?id=-%d",
-    "public_link": "https://t.me/%s",
-    "public_profile": "https://t.me/%s?profile",
-    "phone_link": "https://t.me/+%s?profile",
     "open": {"username": "tg://resolve?domain=%s", "phone": "tg://resolve?phone=%s"},
     "open_profile": "&profile",
-    "private_post": "https://t.me/c/%d/%d",
-    "public_post": "https://t.me/%s/%d",
+    # The link for browsers and the deeplink for apps. Basic groups only have exDesktop's own deeplink.
+    "group_link": ("tg://chat?id=-%d", "tg://chat?id=-%d"),
+    "public_link": ("https://t.me/%s", "tg://resolve?domain=%s"),
+    "public_profile": ("https://t.me/%s?profile", "tg://resolve?domain=%s&profile"),
+    "phone_link": ("https://t.me/+%s?profile", "tg://resolve?phone=%s&profile"),
+    "private_post": ("https://t.me/c/%d/%d", "tg://privatepost?channel=%d&post=%d"),
+    "public_post": ("https://t.me/%s/%d", "tg://resolve?domain=%s&post=%d"),
     "basic_group": "TL_chat",
     "chat_screen": "org.telegram.ui.ChatActivity",
 }
@@ -56,23 +57,29 @@ MESSAGE_LINKS = (
     ("by_id", "Copy ID Link", "Message link by id",
      "In public groups and channels, where Telegram's own link uses the username. Only opens for members."),
 )
+DEEPLINK_NAME = ("Link", "Deeplink")  # how the menu text of an entry becomes that of its deeplink
 FIRST_ACTION = 0x4C494E4B  # any number other plugins are unlikely to use
+
+
+def forms(kind, *values):
+    """The link and its deeplink."""
+    return tuple(form % values for form in PATTERNS[kind])
+
 
 def channel_post(channel_id, post_id):
     """A public link if there is one, because it opens for everybody."""
     channel = get_messages_controller().getChat(channel_id)
     username = channel and channel.username
-    return PATTERNS["public_post"] % (username, post_id) if username else PATTERNS["private_post"] % (channel_id, post_id)
+    return forms("public_post", username, post_id) if username else forms("private_post", channel_id, post_id)
 
 
 class DeepLinksPlugin(BasePlugin):
     def __init__(self):
         super().__init__()
-        self._menus = {}
+        self._menus = []
 
     def on_plugin_load(self):
-        for key, *_ in MENU_LINKS:
-            self._show_menu(key, self.get_setting(key, True))
+        self._show_menus()
         chat = find_class(PATTERNS["chat_screen"])
         self.hook_all_methods(chat, "fillMessageMenu", after=self._fill)
         self.hook_all_methods(chat, "processSelectedOption", before=self._picked)
@@ -95,48 +102,57 @@ class DeepLinksPlugin(BasePlugin):
         BulletinHelper.show_info("exDesktop can only open people it knows, by their username or visible phone number.")
         return True
 
-    def _show_menu(self, key, enabled):
-        item = self._menus.pop(key, None)
-        if item:
+    # Menus of profiles and chats
+
+    def _show_menus(self, *_):
+        """These menus cannot hide an entry for one person, so the deeplink is there even where it equals the link."""
+        for item in self._menus:
             self.remove_menu_item(item)
-        if enabled:
-            index, (menu, text) = next((i, row[1:3]) for i, row in enumerate(MENU_LINKS) if row[0] == key)
-            copy = {"public": self._copy_public, "phone": self._copy_phone}.get(key, self._copy_peer)
-            self._menus[key] = self.add_menu_item(MenuItemData(
-                menu_type=menu, text=text, icon="msg_link", on_click=copy, priority=len(MENU_LINKS) - index))
+        find = {"public": self._public, "phone": self._phone}
+        shown = [(index, row) for index, row in enumerate(MENU_LINKS) if self.get_setting(row[0], True)]
+        self._menus = [
+            self.add_menu_item(MenuItemData(
+                menu_type=menu, text=text.replace(*DEEPLINK_NAME) if deep else text, icon="msg_link",
+                on_click=lambda context, find=find.get(key, self._peer), deep=deep: self._copy(find(context), deep),
+                priority=2 * (len(MENU_LINKS) - index) - deep))
+            for index, (key, menu, text, _, _) in shown for deep in range(1 + self.get_setting("deeplinks", True))]
+
+    @staticmethod
+    def _copy(link, deep):
+        if link:
+            copy_to_clipboard(link[deep])
 
     def _user_link(self, user_id):
-        return list(PATTERNS["user_links"].values())[self.get_setting("link_app", 0)] % user_id
+        link = list(PATTERNS["user_links"].values())[self.get_setting("link_app", 0)] % user_id
+        return link, link
 
-    def _copy_peer(self, context):
+    def _peer(self, context):
         user, chat = context.get("user"), context.get("chat")
         if user is not None:
-            copy_to_clipboard(self._user_link(user.id))
-        elif chat is not None:
-            copy_to_clipboard(PATTERNS["group_link"] % chat.id if type(chat).__name__ == PATTERNS["basic_group"]
-                              else PATTERNS["private_post"] % (chat.id, 1))
+            return self._user_link(user.id)
+        if chat is not None:
+            return (forms("group_link", chat.id) if type(chat).__name__ == PATTERNS["basic_group"]
+                    else forms("private_post", chat.id, 1))
 
-    def _copy_public(self, context):
+    def _public(self, context):
         user, chat = context.get("user"), context.get("chat")
         username = getattr(user if user is not None else chat, "username", None)
         if username:
-            copy_to_clipboard(PATTERNS["public_profile" if user is not None else "public_link"] % username)
-        else:
-            BulletinHelper.show_info("There is no username, so there is no public link.")
+            return forms("public_profile" if user is not None else "public_link", username)
+        BulletinHelper.show_info("There is no username, so there is no public link.")
 
-    def _copy_phone(self, context):
+    def _phone(self, context):
         phone = getattr(context.get("user"), "phone", None)
         if phone:
-            copy_to_clipboard(PATTERNS["phone_link"] % phone.lstrip("+"))
-        else:
-            BulletinHelper.show_info("You cannot see a phone number here.")
+            return forms("phone_link", phone.lstrip("+"))
+        BulletinHelper.show_info("You cannot see a phone number here.")
 
     # Message menu
 
     def _peer_link(self, peer):
         if peer.user_id:
             return self._user_link(peer.user_id)
-        return PATTERNS["private_post"] % (peer.channel_id, 1) if peer.channel_id else None
+        return forms("private_post", peer.channel_id, 1) if peer.channel_id else None
 
     def _original(self, message):
         message = message.messageOwner
@@ -160,16 +176,20 @@ class DeepLinksPlugin(BasePlugin):
         message = message.messageOwner
         channel_id = message.peer_id.channel_id
         channel = get_messages_controller().getChat(channel_id) if channel_id else None
-        return PATTERNS["private_post"] % (channel_id, message.id) if channel and channel.username else None
+        return forms("private_post", channel_id, message.id) if channel and channel.username else None
 
     def _links(self, message):
         """Menu text and link of every entry that makes sense for this message, by action number."""
         find = {"original": self._original, "sender": self._sender, "topic": self._topic, "by_id": self._by_id}
+        deeplinks = self.get_setting("deeplinks", True)
         links = {}
         for index, (key, text, _, _) in enumerate(MESSAGE_LINKS):
-            link = find[key](message) if self.get_setting(key, True) else None
-            if link:
-                links[FIRST_ACTION + index] = (text, link)
+            found = find[key](message) if self.get_setting(key, True) else None
+            if found:
+                link, deeplink = found
+                links[FIRST_ACTION + 2 * index] = (text, link)
+                if deeplinks and deeplink != link:
+                    links[FIRST_ACTION + 2 * index + 1] = (text.replace(*DEEPLINK_NAME), deeplink)
         return links
 
     def _fill(self, param):
@@ -180,16 +200,20 @@ class DeepLinksPlugin(BasePlugin):
 
     def _picked(self, param):
         action = int(param.args[0])
-        if FIRST_ACTION <= action < FIRST_ACTION + len(MESSAGE_LINKS):
+        if FIRST_ACTION <= action < FIRST_ACTION + 2 * len(MESSAGE_LINKS):
             copy_to_clipboard(self._links(param.thisObject.selectedObject)[action][1])
 
     def create_settings(self):
         return [
             Header(text="In the menus of profiles and chats"),
-            *[Switch(key=key, text=name, default=True, subtext=about, on_change=lambda on, key=key: self._show_menu(key, on))
+            *[Switch(key=key, text=name, default=True, subtext=about, on_change=self._show_menus)
               for key, _, _, name, about in MENU_LINKS],
             Header(text="In the menu of a message"),
             *[Switch(key=key, text=name, default=True, subtext=about) for key, _, name, about in MESSAGE_LINKS],
+            Header(text="Deeplinks"),
+            Switch(key="deeplinks", text="Also copy every link as a deeplink", default=True, on_change=self._show_menus,
+                   subtext="A second entry below each one copies the tg:// link, which opens the app without a browser. "
+                           "In the menu of a message only where it differs from the link."),
             Header(text="Links to people"),
             Selector(key="link_app", text="Links by id open in", default=0, items=list(PATTERNS["user_links"])),
             Switch(key="open_links", text="Open such links in exDesktop", default=True,
