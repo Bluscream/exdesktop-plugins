@@ -155,7 +155,7 @@ def test_user_utils():
     click("PROFILE_ACTION_MENU", 42, "Copy Profile")
     print(copied[-1])
     assert copied[-1] == "\n".join((
-        "Name: Ada L\\_ove", "Username: @ada", "Profile ID (client): `42`", "Profile ID (bot): `42`",
+        "Name: Ada L\\_ove", "Username: @ada", "Profile ID: `42`",
         "Account Age: " + sys.modules[record.id].account_age(42, None),
         "Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
         "> \\*Engines\\*"))
@@ -215,11 +215,11 @@ def test_account_age():
         assert len(copied) == 1, "copies once, whoever comes first"
         return copied[0].splitlines()
     lines = copy_profile((types.SimpleNamespace(settings=told(2017, 8)), None))
-    assert lines == ["Name: Old", "Profile ID (client): `400169472`", "Profile ID (bot): `400169472`",
+    assert lines == ["Name: Old", "Profile ID: `400169472`",
                      "Account Age: " + age(1, told(2017, 8)), "Phone Country: DE"], lines
-    assert "~" not in lines[3] and lines[3].endswith("(August 2017)")
+    assert "~" not in lines[2] and lines[2].endswith("(August 2017)")
     for answer in ((types.SimpleNamespace(settings=types.SimpleNamespace()), None), None, (None, types.SimpleNamespace(text="PEER_ID_INVALID"))):
-        assert copy_profile(answer)[3:] == ["Account Age: " + estimate]
+        assert copy_profile(answer)[2:] == ["Account Age: " + estimate]
 
     import exd_profile
     record.instance._peer_settings.clear()

@@ -22,7 +22,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.6.0"
+__version__ = "1.6.1"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -92,10 +92,8 @@ def is_basic_group(chat):
     return type(chat).__name__ == PATTERNS["basic_group"]
 
 
-def bot_id(user, chat):
-    """The id bots see: the same for people, negative for groups, and with a -100 prefix for channels."""
-    if user is not None:
-        return user.id
+def bot_id(chat):
+    """The id bots see: negative for groups, and with a -100 prefix for channels. People have the same one everywhere."""
     return -chat.id if is_basic_group(chat) else -(CHANNEL_ID_BASE + chat.id)
 
 
@@ -138,8 +136,8 @@ def profile_markdown(user, chat, about, phone, settings):
     rows = [
         ("Name", escape(name or "")),
         ("Username", "@" + username if username else ""),
-        ("Profile ID (client)", "`%d`" % peer.id),
-        ("Profile ID (bot)", "`%d`" % bot_id(user, chat)),
+        ("Profile ID" if user is not None else "Profile ID (client)", "`%d`" % peer.id),
+        ("Profile ID (bot)", "`%d`" % bot_id(chat) if user is None else ""),
         ("Account Age", account_age(user.id, settings) if user is not None else ""),
         ("Phone Country", getattr(settings, "phone_country", None) or ""),
         ("Link", link),
