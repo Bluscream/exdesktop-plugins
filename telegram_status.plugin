@@ -1,0 +1,190 @@
+"""Shows the state of Telegram's datacenters and shares it with a chat command.
+
+Status, outages and lags come from OctoGram's public checker. Your own pings are measured against
+Telegram's web servers, one per datacenter, because plugins cannot ping the datacenters themselves.
+"""
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+import exd_ui
+from android_utils import copy_to_clipboard, run_on_ui_thread
+from base_plugin import BasePlugin, HookResult, HookStrategy, MenuItemData, MenuItemType
+from client_utils import get_connections_manager, get_last_fragment, send_text
+from ui.bulletin import BulletinHelper
+from ui.settings import Divider, Header, Input, Switch
+
+__id__ = "telegram_status"
+__name__ = "Telegram Status"
+__version__ = "1.0.0"
+__description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
+__author__ = "Bluscream"
+__icon__ = "exteraPlugins/1"
+__category__ = "utilities"
+__desktop__ = True
+__desktop_os__ = "windows"
+__desktop_min_version__ = "7.5.4.1"
+__requirements__ = []
+__permissions__ = ["ui", "network", "messages.send"]
+
+PATTERNS = {
+    "status_url": "https://raw.githubusercontent.com/OctoGramApp/assets/master/DCStatus/dc_status.json",
+    "ping_url": "https://%s.web.telegram.org/",
+}
+# Place and web server of each datacenter
+DATACENTERS = {1: ("Miami", "pluto"), 2: ("Amsterdam", "venus"), 3: ("Miami", "aurora"), 4: ("Amsterdam", "vesta"),
+               5: ("Singapore", "flora")}
+# OctoGram's numbers. Everything else counts as down.
+STATES = {1: ("🟢", "Online"), 2: ("🟡", "Slow")}
+DOWN = ("🔴", "Down")
+CONNECTION = {1: "Connecting", 2: "No network", 3: "Connected", 4: "Connecting to the proxy", 5: "Updating"}
+COMMANDS = ".status, .tgstatus"
+STALE_SECONDS = 1800
+
+
+def ago(timestamp, now):
+    """A rough age such as 5 min, 3 h or 4 d."""
+    minutes = max(0, int(now - timestamp)) // 60
+    if minutes < 60:
+        return "%d min" % minutes
+    return "%d h" % (minutes // 60) if minutes < 48 * 60 else "%d d" % (minutes // 1440)
+
+
+def measure(server):
+    """Milliseconds for one round trip, or None. The first request only opens the connection."""
+    try:
+        with requests.Session() as session:
+            times = [session.head(PATTERNS["ping_url"] % server, timeout=5, allow_redirects=False).elapsed for _ in range(3)]
+        return round(min(times[1:]).total_seconds() * 1000)
+    except (requests.RequestException, OSError):
+        return None
+
+
+class Report:
+    """One reading of all datacenters."""
+
+    def __init__(self, data, own):
+        self.checked = int(data["last_refresh"])
+        self.centers = {int(row["dc_id"]): row for row in data["status"] if int(row["dc_id"]) in DATACENTERS}
+        self.own = own
+
+    def state(self, dc):
+        return STATES.get(self.centers[dc]["dc_status"], DOWN)
+
+    def summary(self):
+        counts = [(name, sum(self.state(dc)[1] == name for dc in self.centers)) for name in (DOWN[1], STATES[2][1])]
+        return ", ".join("%d %s" % (count, name.lower()) for name, count in counts if count) or "All datacenters are online"
+
+    def history(self, dc, now):
+        row = self.centers[dc]
+        return ["last %s %s ago" % (name, ago(row[key], now)) for name, key in (("outage", "last_down"), ("lag", "last_lag")) if row.get(key)]
+
+    def text(self, with_own, now):
+        lines = ["Telegram status: " + self.summary()]
+        for dc in sorted(self.centers):
+            icon, name = self.state(dc)
+            parts = [name] + ([] if name == DOWN[1] else ["%d ms" % self.centers[dc]["ping"]])
+            if with_own and self.own.get(dc) is not None:
+                parts.append("%d ms from me" % self.own[dc])
+            lines.append("%s DC%d %s: %s" % (icon, dc, DATACENTERS[dc][0], ", ".join(parts + self.history(dc, now)[:1])))
+        lines.append("Checked %s ago by OctoGram" % ago(self.checked, now))
+        return "\n".join(lines)
+
+
+def fetch(with_own):
+    with ThreadPoolExecutor(len(DATACENTERS)) as pool:
+        pings = {dc: pool.submit(measure, server) for dc, (_, server) in DATACENTERS.items()} if with_own else {}
+        response = requests.get(PATTERNS["status_url"], timeout=10)
+        response.raise_for_status()
+        return Report(response.json(), {dc: ping.result() for dc, ping in pings.items()})
+
+
+class TelegramStatusPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.add_on_send_message_hook()
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.DRAWER_MENU, text="Telegram Status", icon="msg_stats", on_click=self._open))
+
+    def _load(self, with_own, done):
+        """Fetch in the background, then call done on the main thread with the report or None."""
+        def work():
+            try:
+                report = fetch(with_own)
+            except (requests.RequestException, OSError, ValueError, KeyError) as e:
+                self.log("The status could not be loaded: %s" % type(e).__name__)
+                report = None
+            run_on_ui_thread(lambda: done(report))
+        threading.Thread(target=work, name="telegram-status", daemon=True).start()
+
+    # Command
+
+    def on_send_message_hook(self, account, params):
+        commands = [command.strip().lower() for command in self.get_setting("commands", COMMANDS).split(",")]
+        text = (params.message or "").strip().lower()
+        if not text or text not in commands:
+            return HookResult()
+        peer = params.peer
+        # A reply to the topic's first message is what keeps an answer inside the topic.
+        reply = params.replyToMsg.getId() if params.replyToMsg else get_last_fragment().getTopicId()
+        with_own = self.get_setting("share_own", False)
+
+        def send(report):
+            if report is None:
+                BulletinHelper.show_error("The Telegram status could not be loaded, so nothing was sent.")
+            else:
+                send_text(peer, report.text(with_own, time.time()), reply)
+        self._load(with_own, send)
+        return HookResult(strategy=HookStrategy.CANCEL)
+
+    # Window
+
+    def _open(self, context):
+        ui = exd_ui.md3
+        summary = ui.Row("Loading…", icon="msg_stats")
+        rows = {dc: ui.Row("DC%d · %s" % (dc, place), "…", value="…") for dc, (place, _) in DATACENTERS.items()}
+        connection = ui.Row("Your connection", icon="msg_link", value="…")
+        shown = []
+
+        def show(report):
+            state = get_connections_manager().getConnectionState()
+            connection.set(value=CONNECTION.get(state, "Unknown"))
+            if report is None:
+                summary.set(title="The status could not be loaded", subtitle="Try again in a moment.")
+                return
+            now = time.time()
+            shown[:] = [report]
+            stale = now - report.checked > STALE_SECONDS
+            summary.set(title=report.summary(), subtitle="Checked %s ago by OctoGram%s" % (
+                ago(report.checked, now), ", so this may be outdated" if stale else ""))
+            for dc, row in rows.items():
+                if dc in report.centers:
+                    icon, name = report.state(dc)
+                    own = report.own.get(dc)
+                    row.set(title="%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]),
+                            subtitle=" · ".join([name] + report.history(dc, now)),
+                            value="%s you · %d ms OctoGram" % ("%d ms" % own if own is not None else "no answer", report.centers[dc]["ping"]))
+
+        def refresh(view=None):
+            summary.set(title="Loading…", subtitle="")
+            self._load(True, show)
+
+        def copy(view):
+            if shown:
+                copy_to_clipboard(shown[0].text(self.get_setting("share_own", False), time.time()))
+
+        ui.show("Telegram Status", summary, ui.Header("Datacenters"), *rows.values(), ui.Header("This computer"), connection,
+                ui.Buttons(ui.Button("Copy", copy, look="tonal"), ui.Button("Refresh", refresh)))
+        refresh()
+
+    def create_settings(self):
+        return [
+            Header(text="Sharing"),
+            Input(key="commands", text="Commands", default=COMMANDS,
+                  subtext="Separated by commas. Sending one replaces it with the current status."),
+            Switch(key="share_own", text="Include my own pings", default=False,
+                   subtext="Off by default, because they hint at where you live."),
+            Divider(text="Add /status here if you like, but then you can no longer send /status to bots."),
+        ]
