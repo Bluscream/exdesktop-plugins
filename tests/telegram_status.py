@@ -114,13 +114,13 @@ def test_failure_sends_nothing():
 
 def test_window():
     module.fetch = lambda own: module.Report(DATA, {1: 116, 2: 14, 3: 111, 4: None, 5: 163})
-    sheets = []
-    ui = module.exd_ui.md3
-    real_show = ui.show
-    ui.show = lambda title, *items: sheets.append(items) or real_show(title, *items)
+    shown = []
+    real_show = module.AlertDialogBuilder.show
+    module.AlertDialogBuilder.show = lambda dialog: shown.append(dialog) or real_show(dialog)
     [item] = extera_host._menu_list({"type": "DRAWER_MENU"})
     extera_host._menu_click({"id": item["id"], "context": {}})
-    summary, _, card, _, connection, buttons = sheets[0]
+    column = shown[0]._view
+    summary, _, card, _, connection, buttons = [column.getChildAt(i) for i in range(column.getChildCount())]
     rows = [card.getChildAt(i) for i in range(card.getChildCount())]
     wait_for(lambda: summary._props["title"] == "1 down, 1 slow")
     assert connection._props["value"] == "Connected" and len(rows) == 5
@@ -128,11 +128,11 @@ def test_window():
 
     def pings(row):
         return [(view.getText(), view._props["color"]) for view in (row.own, row.octogram)]
-    assert pings(rows[2]) == [("you: 116 ms", orange), ("OctoGram: 131 ms", orange)], pings(rows[2])
-    assert pings(rows[0]) == [("you: 14 ms", green), ("OctoGram: 38 ms", green)]
-    assert pings(rows[1]) == [("you: no answer", red), ("OctoGram: no answer", red)]
-    assert pings(rows[4]) == [("you: 163 ms", red), ("OctoGram: 176 ms", red)]
-    assert rows[2].details.getText() == "Slow · last outage 3 d ago · last lag 1 min ago"
+    assert pings(rows[2]) == [("you 116 ms", orange), ("OctoGram 131 ms", orange)], pings(rows[2])
+    assert pings(rows[0]) == [("you 14 ms", green), ("OctoGram 38 ms", green)]
+    assert pings(rows[1]) == [("you no answer", red), ("OctoGram no answer", red)]
+    assert pings(rows[4]) == [("you 163 ms", red), ("OctoGram 176 ms", red)]
+    assert rows[2].details.getText() == "down 3 d ago · slow 1 min ago"
     copy = buttons.getChildAt(0)
     with extera_host._plugin_context(record.id):
         copy._click(copy)

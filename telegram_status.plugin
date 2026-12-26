@@ -15,12 +15,13 @@ from android.widget import LinearLayout, TextView
 from android_utils import copy_to_clipboard, dp, run_on_ui_thread
 from base_plugin import BasePlugin, HookResult, HookStrategy, MenuItemData, MenuItemType
 from client_utils import get_connections_manager, get_current_dialog_id, get_last_fragment, send_text
+from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "telegram_status"
 __name__ = "Telegram Status"
-__version__ = "1.2.2"
+__version__ = "1.3.0"
 __description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -48,8 +49,6 @@ GENERAL_TOPIC = 1
 # Color and square for pings below each limit in milliseconds. Messages cannot have colored text, hence the squares.
 PING_LEVELS = ((80, 0xFF5DC26A, "🟩"), (150, 0xFFE5A64E, "🟧"), (float("inf"), 0xFFE05A5A, "🟥"))
 MUTED = 0xFF8A939B
-# Fits the longest state line, so the pings start right after it and line up
-STATE_WIDTH = 320
 
 
 def ago(timestamp, now):
@@ -110,6 +109,11 @@ class Report:
         row = self.centers[dc]
         return ["last %s %s ago" % (name, ago(row[key], now)) for name, key in (("outage", "last_down"), ("lag", "last_lag")) if row.get(key)]
 
+    def recent(self, dc, now):
+        """The history in few words, for the narrow window."""
+        row = self.centers[dc]
+        return " · ".join("%s %s ago" % (name, ago(row[key], now)) for name, key in (("down", "last_down"), ("slow", "last_lag")) if row.get(key))
+
     def text(self, with_own, now):
         lines = ["Telegram status: " + self.summary()]
         for dc in self.nearest():
@@ -123,18 +127,18 @@ class Report:
 
 
 class CenterView(LinearLayout):
-    """One datacenter in the window: name and state, then the two colored pings right beside them."""
+    """One datacenter in the window: name and history on the left, the two colored pings on the right."""
 
     def __init__(self, title):
         super().__init__(None)
         self.setOrientation(0)
         self.setPadding(0, dp(5), 0, dp(5))
-        self.title, self.details = self._column((15, 13), dp(STATE_WIDTH))
-        self.own, self.octogram = self._column((14, 13), -2)
+        self.title, self.details = self._column((15, 12), 1)
+        self.own, self.octogram = self._column((14, 12), 0)
         self.title.setText(title)
         self.details.setTextColor(MUTED)
 
-    def _column(self, sizes, width):
+    def _column(self, sizes, weight):
         column = LinearLayout(None)
         column.setOrientation(1)
         texts = []
@@ -142,16 +146,19 @@ class CenterView(LinearLayout):
             text = TextView(None)
             text.setTextSize(size)
             text.setSingleLine(True)
+            text.setGravity(3 if weight else 5)
             column.addView(text, LinearLayout.LayoutParams(-1, -2))
             texts.append(text)
-        self.addView(column, LinearLayout.LayoutParams(width, -2))
+        params = LinearLayout.LayoutParams(0 if weight else -2, -2)
+        params.weight = float(weight)
+        self.addView(column, params)
         return texts
 
     def show(self, title, details, own, octogram):
         self.title.setText(title)
         self.details.setText(details)
         for view, name, ping in ((self.own, "you", own), (self.octogram, "OctoGram", octogram)):
-            view.setText("%s: %s" % (name, "no answer" if ping is None else "%d ms" % ping))
+            view.setText("%s %s" % (name, "no answer" if ping is None else "%d ms" % ping))
             view.setTextColor(ping_level(ping)[0])
 
 
@@ -223,11 +230,11 @@ class TelegramStatusPlugin(BasePlugin):
             now = time.time()
             shown[:] = [report]
             stale = now - report.checked > STALE_SECONDS
-            summary.set(title=report.summary(), subtitle="Checked %s ago by OctoGram%s" % (
-                ago(report.checked, now), ", so this may be outdated" if stale else ""))
+            summary.set(title=report.summary(), subtitle="%s %s ago by OctoGram" % (
+                "Outdated, checked" if stale else "Checked", ago(report.checked, now)))
             for dc, row in zip(report.nearest(), rows):
                 icon, name = report.state(dc)
-                row.show("%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]), " · ".join([name] + report.history(dc, now)),
+                row.show("%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]), report.recent(dc, now) or name,
                          report.own.get(dc), None if name == DOWN[1] else report.centers[dc]["ping"])
 
         def refresh(view=None):
@@ -238,8 +245,12 @@ class TelegramStatusPlugin(BasePlugin):
             if shown:
                 copy_to_clipboard(shown[0].text(self.get_setting("share_own", False), time.time()))
 
-        ui.show("Telegram Status", summary, ui.Header("Datacenters"), ui.Card(*rows), ui.Header("This computer"), connection,
-                ui.Buttons(ui.Button("Copy", copy, look="tonal"), ui.Button("Refresh", refresh)))
+        card = ui.Card(*rows)
+        card.setPadding(dp(14), dp(8), dp(14), dp(8))
+        # A dialog instead of a bottom sheet, because sheets always take the full width.
+        AlertDialogBuilder(None).set_title("Telegram Status").set_view(ui.Column(
+            summary, ui.Header("Datacenters"), card, ui.Header("This computer"), connection,
+            ui.Buttons(ui.Button("Copy", copy, look="tonal"), ui.Button("Refresh", refresh)))).show()
         refresh()
 
     def create_settings(self):
