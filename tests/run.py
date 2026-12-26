@@ -471,17 +471,15 @@ def test_labels_and_account_tags():
     assert len(plugin._tagged) <= 2, "does not grow forever"
     extera.peer_info = peer_info
 
-    sheets = []
-    ui = module.exd_ui.md3
-    real_show = ui.show
+    dialogs = []
+    real_show = module.AlertDialogBuilder.show
+    module.AlertDialogBuilder.show = lambda dialog: dialogs.append(dialog) or real_show(dialog)
 
-    def show(title, *items):
-        sheets.append((title, items, real_show(title, *items)))
-        return sheets[-1][2]
-    ui.show = show
+    def items():
+        return [dialogs[-1]._view.getChildAt(i) for i in range(dialogs[-1]._view.getChildCount())]
     click("PROFILE_ACTION_MENU", 60, "Set Label…")
-    title, (field, chips, buttons), sheet = sheets[-1]
-    assert title == "Label for Eve" and len(buttons.children if hasattr(buttons, "children") else [1]) == 1
+    field, chips, buttons = items()
+    assert dialogs[-1]._title == "Label for Eve"
     field.text = "  scammer "
     chips._picked(4)
     with extera_host._plugin_context(record.id):
@@ -490,16 +488,16 @@ def test_labels_and_account_tags():
     assert commands[-1]["op"] == "update", "the tags refresh right away"
     assert tag(60) == {"text": "scammer · contact · premium", "color": "#A695E7"}, tag(60)
     click("PROFILE_ACTION_MENU", 60, "Set Label…")
-    title, (field, chips, buttons), sheet = sheets[-1]
+    field, chips, buttons = items()
     assert field.text == "scammer" and chips.selected == 4 and buttons.getChildCount() == 2
     with extera_host._plugin_context(record.id):
         remove = buttons.getChildAt(0)
         remove._click(remove)
     assert tag(60) == {"text": "contact · premium"}
-    count = len(sheets)
+    count = len(dialogs)
     click("PROFILE_ACTION_MENU", -5, "Set Label…")
-    assert len(sheets) == count, "groups have no label"
-    ui.show = real_show
+    assert len(dialogs) == count, "groups have no label"
+    module.AlertDialogBuilder.show = real_show
     extera_host._deactivate(record)
 
 

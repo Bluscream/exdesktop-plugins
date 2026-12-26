@@ -13,12 +13,13 @@ from android_utils import copy_to_clipboard, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import get_messages_controller, send_request
 from org.telegram.tgnet import TLRPC
+from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.5.4"
+__version__ = "1.5.5"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -310,12 +311,15 @@ class UserUtilsPlugin(BasePlugin):
 
         def save(text):
             self._set_label(user.id, text.strip(), values[chips.selected])
-            sheet.dismiss()
+            dialog.dismiss()
 
         buttons = [ui.Button("Save", lambda view: save(field.text))]
         if label["text"]:
             buttons.insert(0, ui.Button("Remove", lambda view: save(""), look="danger"))
-        sheet = ui.show("Label for %s" % (user.first_name or user.id), field, chips, ui.Buttons(*buttons))
+        # Not ui.show, whose sheet is wider than a narrow Telegram window
+        dialog = AlertDialogBuilder(None).set_title("Label for %s" % (user.first_name or user.id))
+        dialog.set_view(ui.Column(field, chips, ui.Buttons(*buttons)))
+        dialog.show()
 
     def _set_label(self, user_id, text, color):
         labels = dict(self.get_setting("labels", {}))
