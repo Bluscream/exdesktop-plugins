@@ -1,6 +1,8 @@
 # -*- mode: python -*-
 """Adds Copy Profile and Set Label to the profile menu, and tags to people in chats."""
 
+import bisect
+import calendar
 import json
 import os
 import re
@@ -12,6 +14,7 @@ import file_utils
 from android_utils import copy_to_clipboard, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import get_messages_controller, send_request
+from hook_utils import find_class
 from org.telegram.tgnet import TLRPC
 from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
@@ -19,7 +22,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.5.5"
+__version__ = "1.6.0"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -31,13 +34,14 @@ __requirements__ = []
 __permissions__ = ["ui", "messages.read", "hooks"]
 
 PATTERNS = {
-    # No link by id opens in every app, so each one gets its own.
-    "user_links": {"Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
     "channel_link": "https://t.me/c/%d/1",
     "group_link": "tg://chat?id=-%d",
     "public_link": "https://t.me/%s",
     "basic_group": "TL_chat",
     "tag_part": "message.tag",
+    "profile": "org.telegram.ui.ProfileActivity",
+    "profile_list": "org.telegram.ui.ProfileActivity$ListAdapter",
+    "registration_month": re.compile(r"(0?[1-9]|1[0-2])\.(\d{4})"),
     "flood_wait": "FLOOD_WAIT_",
     "markdown": re.compile(r"([\\`*_~|\[\]])"),
 }
@@ -49,7 +53,31 @@ FLAG_TAGS = (("scam", "scam", "#E05A5A", True), ("fake", "fake", "#E05A5A", True
              ("bot", "bot", None, True), ("contact", "contact", None, True), ("premium", "premium", None, False))
 LABEL_COLORS = (("Red", "#E05A5A"), ("Orange", "#E5A64E"), ("Green", "#7BC862"), ("Blue", "#65AADD"),
                 ("Purple", "#A695E7"), ("Gray", "#8A939B"))
+# Ids and when they were given out, from exDesktop's RegistrationDate, so that both show the same month
+ID_DATES = (
+    (1000000, 1380326400), (2768409, 1383264000), (7679610, 1388448000), (11538514, 1391212000), (15835244, 1392940000),
+    (23646077, 1393459000), (38015510, 1393632000), (44634663, 1399334000), (46145305, 1400198000), (54845238, 1411257000),
+    (63263518, 1414454000), (101260938, 1425600000), (101323197, 1426204000), (103151531, 1433376000), (109393468, 1439078000),
+    (112594714, 1439683000), (124872445, 1439856000), (125828524, 1444003000), (133909606, 1444176000), (143445125, 1448928000),
+    (148670295, 1452211000), (152079341, 1453420000), (171295414, 1457481000), (181783990, 1460246000), (222021233, 1465344000),
+    (225034354, 1466208000), (278941742, 1473465000), (285253072, 1476835000), (294851037, 1479600000), (297621225, 1481846000),
+    (328594461, 1482969000), (337808429, 1487707000), (341546272, 1487782000), (352940995, 1487894000), (369669043, 1490918000),
+    (400169472, 1501459000), (616816630, 1529625600), (681896077, 1532821500), (727572658, 1543708800), (925078064, 1563290000),
+    (928636984, 1581513420), (1054883348, 1585674420), (1145856008, 1586342040), (1227964864, 1596127860), (1382531194, 1600188120),
+    (1658586909, 1613148540), (1660971491, 1613329440), (1692464211, 1615402500), (1719536397, 1619293500), (1721844091, 1620224820),
+    (1807942741, 1625520300), (1972424006, 1631669400), (1974255900, 1634000000), (2078711279, 1634321820), (2120496865, 1636714020),
+    (2138472342, 1637590800), (5186883095, 1648764360), (5318092331, 1652024220), (5362593868, 1652024520), (5409444610, 1659025020),
+    (5416026704, 1660925460), (5465223076, 1661710860), (5499934702, 1662130740), (5608562550, 1664012820), (5666819340, 1664112240),
+    (5778063231, 1667477640), (5802242180, 1671821040), (5853442730, 1674866100), (6020888206, 1675534800), (6057123350, 1676198350),
+    (6058560984, 1686907980), (6182056052, 1687870740), (6279839148, 1688399160), (6321562426, 1688486760), (6386727079, 1691696880),
+    (6429580803, 1692082680), (6813121418, 1698489600), (6865576492, 1699052400), (6925870357, 1701192327), (7000000000, 1711889200),
+    (7103700000, 1713866400), (7107400000, 1718272800), (7366200000, 1723024800), (7398600000, 1723024800), (7423300000, 1723716000),
+    (7444300000, 1723975200), (7469400000, 1725098400), (7469700000, 1726221600), (7533900000, 1726480800), (7625100000, 1727690400),
+    (7654300000, 1728208800), (7657400000, 1731841200), (7683400000, 1732446000), (7939700000, 1732791600), (7958700000, 1735642800),
+    (8085100000, 1738494000), (8102800000, 1739012400), (8174700000, 1740567600), (8178600000, 1740999600), (9299605786, 1795132800),
+)
 MAX_LABEL = 32
+MAX_COPY_DELAY = 2000  # milliseconds to wait for Telegram before copying a profile
 LOOKUP_DELAY = 1.5
 ANSWER_TIMEOUT = 30
 MAX_LOOKUPS = 100
@@ -64,12 +92,6 @@ def is_basic_group(chat):
     return type(chat).__name__ == PATTERNS["basic_group"]
 
 
-def link_for(user, chat, app):
-    if user is not None:
-        return PATTERNS["user_links"][app] % user.id
-    return PATTERNS["group_link" if is_basic_group(chat) else "channel_link"] % chat.id
-
-
 def bot_id(user, chat):
     """The id bots see: the same for people, negative for groups, and with a -100 prefix for channels."""
     if user is not None:
@@ -81,22 +103,46 @@ def escape(text):
     return PATTERNS["markdown"].sub(r"\\\1", text)
 
 
-def profile_markdown(user, chat, about, phone):
+def estimated_month(user_id):
+    """Year and month in which an id was given out, between the nearest known ones. Ids are only roughly in order."""
+    index = bisect.bisect_left(ID_DATES, (user_id, 0))
+    if 0 < index < len(ID_DATES):
+        (id_before, before), (id_after, after) = ID_DATES[index - 1:index + 1]
+        moment = before + (after - before) * (user_id - id_before) / (id_after - id_before)
+    else:
+        moment = ID_DATES[min(index, len(ID_DATES) - 1)][1]
+    return time.localtime(moment)[:2]
+
+
+def account_age(user_id, settings):
+    """Such as "~4 years (June 2022)", without the ~ if Telegram told us the month."""
+    exact = PATTERNS["registration_month"].fullmatch(getattr(settings, "registration_month", None) or "")
+    year, month = (int(exact[2]), int(exact[1])) if exact else estimated_month(user_id)
+    now = time.localtime()
+    months = max((now.tm_year - year) * 12 + now.tm_mon - month, 0)
+    count, unit = (months // 12, "year") if months >= 12 else (months, "month")
+    age = "%d %s%s" % (count, unit, "" if count == 1 else "s") if count else "less than a month"
+    return "%s%s (%s %d)" % ("" if exact else "~", age, calendar.month_name[month], year)
+
+
+def profile_markdown(user, chat, about, phone, settings):
     """One line per known detail. The bio comes last because it can have several lines."""
     peer = user if user is not None else chat
     name = " ".join(part for part in (user.first_name, user.last_name) if part) if user is not None else chat.title
     username = getattr(peer, "username", None)
     flags = [label for key, label in FLAGS if getattr(peer, key, False)]
     members = 0 if user is not None else chat.participants_count
-    links = ([("Profile Link (%s)" % app, link_for(user, chat, app)) for app in PATTERNS["user_links"]] if user is not None
-             else [("Profile Link", link_for(user, chat, None))])
+    link = PATTERNS["public_link"] % username if username else ""
+    if user is None and not link:
+        link = PATTERNS["group_link" if is_basic_group(chat) else "channel_link"] % chat.id
     rows = [
         ("Name", escape(name or "")),
         ("Username", "@" + username if username else ""),
         ("Profile ID (client)", "`%d`" % peer.id),
         ("Profile ID (bot)", "`%d`" % bot_id(user, chat)),
-        *links,
-        ("Public Link", PATTERNS["public_link"] % username if username else ""),
+        ("Account Age", account_age(user.id, settings) if user is not None else ""),
+        ("Phone Country", getattr(settings, "phone_country", None) or ""),
+        ("Link", link),
         ("Phone", "`+%s`" % user.phone.lstrip("+") if phone and user is not None and user.phone else ""),
         ("Members", str(members) if members else ""),
         ("Flags", ", ".join(flags)),
@@ -239,8 +285,12 @@ class UserUtilsPlugin(BasePlugin):
         self._datacenters = None
         self._tags = None
         self._tagged = {}
+        self._peer_settings = {}
+        self._age_row = -1
 
     def on_plugin_load(self):
+        self.hook_all_methods(find_class(PATTERNS["profile"]), "updateRowsIds", after=self._add_age_row)
+        self.hook_all_methods(find_class(PATTERNS["profile_list"]), "onBindViewHolder", after=self._fill_age_row)
         self._apply_datacenters(self.get_setting("dc_tags", True))
         self._tags = exd_ui.part(PATTERNS["tag_part"], self._tag)
         for text, icon, action in (("Copy Profile", "msg_copy", self._copy_profile), ("Set Label…", "msg_edit", self._edit_label)):
@@ -298,6 +348,33 @@ class UserUtilsPlugin(BasePlugin):
         part.text = " · ".join(tags)
         part.color = next(filter(None, colors), None)
 
+    def _ask_settings(self, user_id, done=lambda: None):
+        """Telegram tells the registration month and country of some people, mostly strangers who wrote first."""
+        def on_answer(response, error):
+            if response is not None:
+                self._peer_settings[user_id] = response.settings
+            run_on_ui_thread(done)
+
+        send_request(TLRPC.TL_messages_getPeerSettings(peer=get_messages_controller().getInputPeer(user_id)), on_answer)
+
+    def _add_age_row(self, param):
+        profile = param.thisObject
+        self._age_row = -1
+        if profile.userId and self.get_setting("age_row", False):
+            self._age_row = profile.rowCount
+            profile.rowCount += 1
+            if profile.userId not in self._peer_settings:
+                # The profile does not wait for the answer, so the row shows it the next time.
+                self._peer_settings[profile.userId] = None
+                self._ask_settings(profile.userId)
+
+    def _fill_age_row(self, param):
+        holder, position = param.args[:2]
+        if position == self._age_row:
+            user_id = getattr(param.thisObject, "this$0").userId
+            age = account_age(user_id, self._peer_settings.get(user_id))
+            holder.itemView.setTextAndValue(age, "Estimated account age" if age.startswith("~") else "Account age", False)
+
     def _edit_label(self, context):
         user = context.get("user")
         if user is None:
@@ -335,8 +412,20 @@ class UserUtilsPlugin(BasePlugin):
             return
         controller = get_messages_controller()
         full = controller.getUserFull(user.id) if user is not None else controller.getChatFull(chat.id)
-        copy_to_clipboard(profile_markdown(user, chat, full and full.about, self.get_setting("phone", False)))
+        copied = []
 
+        def copy():
+            if not copied:
+                copied.append(True)
+                settings = self._peer_settings.get(user.id) if user is not None else None
+                copy_to_clipboard(profile_markdown(user, chat, full and full.about, self.get_setting("phone", False), settings))
+
+        if user is None:
+            copy()
+            return
+        # First, so that it also copies if asking fails
+        run_on_ui_thread(copy, MAX_COPY_DELAY)
+        self._ask_settings(user.id, copy)
     def create_settings(self):
         return [
             Header(text="Tags next to names in groups"),
@@ -347,6 +436,9 @@ class UserUtilsPlugin(BasePlugin):
             Switch(key="dc_tags", text="Add Datacenter tags to users", default=True, on_change=self._apply_datacenters,
                    subtext="Shown next to names in groups. Needs a visible profile photo."),
             Selector(key="dc_style", text="Tag text", default=0, items=["DC4 AMS", "DC4", "AMS"], on_change=self._refresh_tags),
+            Header(text="Profiles"),
+            Switch(key="age_row", text="Show the account age", default=False,
+                   subtext="With ~ it is estimated from the id, and often months off. Otherwise it comes from Telegram."),
             Header(text="Copy Profile"),
             Switch(key="phone", text="Include the phone number", default=False, subtext="Only when you can see it."),
         ]

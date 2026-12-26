@@ -156,8 +156,8 @@ def test_user_utils():
     print(copied[-1])
     assert copied[-1] == "\n".join((
         "Name: Ada L\\_ove", "Username: @ada", "Profile ID (client): `42`", "Profile ID (bot): `42`",
-        "Profile Link (Android): tg://openmessage?user_id=42",
-        "Profile Link (iPhone): tg://user?id=42", "Public Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
+        "Account Age: " + sys.modules[record.id].account_age(42, None),
+        "Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
         "> \\*Engines\\*"))
     extera_host.set_setting(record.id, "phone", True)
     click("PROFILE_ACTION_MENU", 42, "Copy Profile")
@@ -165,10 +165,77 @@ def test_user_utils():
     click("PROFILE_ACTION_MENU", -1234567890, "Copy Profile")
     print(copied[-1])
     assert "(client): `1234567890`" in copied[-1] and "(bot): `-1001234567890`" in copied[-1] and "Members: 12" in copied[-1]
-    assert "Profile Link: https://t.me/c/1234567890/1" in copied[-1]
+    assert "\nLink: https://t.me/c/1234567890/1" in copied[-1]
     click("PROFILE_ACTION_MENU", -5, "Copy Profile")
     assert "(bot): `-5`" in copied[-1]
-    assert len(record.instance.create_settings()) == 13
+    assert "Account Age" not in copied[-1], "groups have their own ids"
+    assert len(record.instance.create_settings()) == 15
+    extera_host._deactivate(record)
+
+
+def test_account_age():
+    extera_host.set_setting("user_utils", "dc_tags", False)
+    first_log = len(logs)
+    record = install("user_utils")
+    module = sys.modules[record.id]
+    month = module.estimated_month
+    assert month(1) == (2013, 9) and month(1000000) == (2013, 9), "older than the table"
+    assert month(9299605786) == month(99999999999) == (2026, 11), "newer than the table"
+    assert month(400169472) == (2017, 7) and month(5000000000) == (2022, 3), month(5000000000)
+    assert list(module.ID_DATES) == sorted(module.ID_DATES)
+    now = module.time.localtime()
+    age = module.account_age
+
+    def told(year, month=now.tm_mon):
+        return types.SimpleNamespace(registration_month="%02d.%d" % (month, year), phone_country="DE")
+    assert age(1, told(now.tm_year)).startswith("less than a month (")
+    assert age(1, told(now.tm_year - 1)).startswith("1 year (")
+    assert age(1, told(now.tm_year - 3)).startswith("3 years (")
+    assert age(1, told(now.tm_year + 1)).startswith("less than a month ("), "a wrong clock"
+    estimate = age(400169472, None)
+    assert estimate.startswith("~") and estimate.endswith(" years (July 2017)")
+    for month_text in (None, "", "13.2017", "0.2017", "x"):
+        assert age(400169472, types.SimpleNamespace(registration_month=month_text)) == estimate, month_text
+
+    requests, timers = [], []
+    module.send_request = lambda request, callback, account=None: requests.append((request, callback))
+    module.run_on_ui_thread = lambda func, delay=0: timers.append(func) if delay else func()
+    PEERS[400169472] = {"type": "user", "bare_id": "400169472", "name": "Old"}
+
+    def copy_profile(answer):
+        copied.clear()
+        click("PROFILE_ACTION_MENU", 400169472, "Copy Profile")
+        assert not copied, "waits for Telegram"
+        request, callback = requests.pop()
+        assert type(request).__name__ == "TL_messages_getPeerSettings", type(request)
+        if answer:
+            callback(*answer)
+        timers.pop()()
+        callback(None, None)
+        assert len(copied) == 1, "copies once, whoever comes first"
+        return copied[0].splitlines()
+    lines = copy_profile((types.SimpleNamespace(settings=told(2017, 8)), None))
+    assert lines == ["Name: Old", "Profile ID (client): `400169472`", "Profile ID (bot): `400169472`",
+                     "Account Age: " + age(1, told(2017, 8)), "Phone Country: DE"], lines
+    assert "~" not in lines[3] and lines[3].endswith("(August 2017)")
+    for answer in ((types.SimpleNamespace(settings=types.SimpleNamespace()), None), None, (None, types.SimpleNamespace(text="PEER_ID_INVALID"))):
+        assert copy_profile(answer)[3:] == ["Account Age: " + estimate]
+
+    import exd_profile
+    record.instance._peer_settings.clear()
+
+    def rows(dialog):
+        return exd_profile.rows(dialog, {"phone": "+49", "username": "@x", "bio": ""})
+    assert rows(400169472) == [] and not requests, "opt-in"
+    change_setting(record.id, "age_row", True)
+    guess = [{"kind": "add", "text": estimate, "value": "Estimated account age"}]
+    assert rows(400169472) == guess, rows(400169472)
+    assert rows(400169472) == guess and len(requests) == 1, "asks once"
+    assert rows(-1234567890) == [] and len(requests) == 1, "groups have their own ids"
+    requests.pop()[1](types.SimpleNamespace(settings=told(2017, 8)), None)
+    assert rows(400169472) == [{"kind": "add", "text": age(1, told(2017, 8)), "value": "Account age"}]
+    failures = [line for line in logs[first_log:] if "failed" in line or "Traceback" in line]
+    assert not failures, failures
     extera_host._deactivate(record)
 
 
