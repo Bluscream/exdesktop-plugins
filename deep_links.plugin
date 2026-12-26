@@ -14,7 +14,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 __description__ = "Adds Copy Link to profiles, chats and messages. It lists every link and deeplink that works: by username, id or phone number, and for messages the sender, topic and source of a forward. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -126,6 +126,9 @@ class DeepLinksPlugin(BasePlugin):
     @staticmethod
     def _choose(title, rows):
         """Copy the only link right away, or let the user pick one or all."""
+        if not rows:
+            BulletinHelper.show_info("There is no link to copy. Deep Links' settings decide which kinds are offered.")
+            return
         if len(rows) == 1:
             copy_to_clipboard(rows[0][1])
             return
@@ -158,11 +161,8 @@ class DeepLinksPlugin(BasePlugin):
         peer = user if user is not None else context.get("chat")
         rows = [] if peer is None else self._rows(
             PEER_LINKS, {"public": self._public, "profile": self._by_peer_id, "phone": self._phone}, peer)
-        if rows:
-            name = " ".join(filter(None, (peer.first_name, peer.last_name))) if user is not None else peer.title
-            self._choose("Copy link: %s" % name, rows)
-        else:
-            BulletinHelper.show_info("There is no link to copy. Deep Links' settings decide which kinds are offered.")
+        name = " ".join(filter(None, (peer.first_name, peer.last_name))) if user is not None else getattr(peer, "title", None)
+        self._choose("Copy link: %s" % name if name else "Copy link", rows)
 
     def _user_link(self, user_id):
         link = list(PATTERNS["user_links"].values())[self.get_setting("link_app", 0)] % user_id
@@ -189,7 +189,10 @@ class DeepLinksPlugin(BasePlugin):
     def _peer_link(self, peer):
         if peer.user_id:
             return self._user_link(peer.user_id)
-        return forms("private_post", peer.channel_id, 1) if peer.channel_id else None
+        if not peer.channel_id:
+            return None
+        channel = get_messages_controller().getChat(peer.channel_id)
+        return channel and self._public(channel) or forms("private_post", peer.channel_id, 1)
 
     def _original(self, message):
         message = message.messageOwner
@@ -201,8 +204,11 @@ class DeepLinksPlugin(BasePlugin):
 
     def _sender(self, message):
         message = message.messageOwner
-        in_group = message.dialog_id < 0 and not message.post
-        return self._peer_link(message.from_id) if in_group and not message.out else None
+        if message.dialog_id > 0 or message.post or message.out:
+            return None
+        sender = message.from_id
+        # Anonymous admins write as the group itself
+        return self._peer_link(sender) if sender.channel_id != -message.dialog_id else None
 
     def _topic(self, message):
         channel_id, topic = message.messageOwner.peer_id.channel_id, message.getTopicId()

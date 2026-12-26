@@ -259,6 +259,22 @@ def test_deep_links():
     message(-777, 15, "channel", post=True, sender_id=-777)
     assert menu(-777, 15) == {"Message ID link": "https://t.me/c/777/15", "Message ID deeplink": "tg://privatepost?channel=777&post=15"}
 
+    message(-1234567890, 18, "channel", sender_id=-1234567890)
+    assert menu(-1234567890, 18) is None, "an anonymous admin has no link"
+    message(-1234567890, 19, "channel", sender_id=-777)
+    assert menu(-1234567890, 19) == {"Sender link": "https://t.me/news", "Sender deeplink": "tg://resolve?domain=news"}
+    PEERS[45] = {"type": "user", "bare_id": "45", "name": "", "phone": "4916"}
+    assert peer(45)[0] == "Copy link", "no name, no colon"
+    toasts = []
+    real_toast = extera.toast_show
+    extera.toast_show = lambda *args: toasts.append(args)
+    [item] = extera_host._menu_list({"type": "MESSAGE_CONTEXT_MENU", "dialog_id": -1234567890, "message_id": 17})
+    change_setting(record.id, "sender", False)
+    extera_host._menu_click({"id": item["id"], "context": {"peer": -1234567890, "message_id": 17}})
+    assert offered() is None and len(toasts) == 1, "links can vanish while the menu is open"
+    extera.toast_show = real_toast
+    change_setting(record.id, "sender", True)
+
     change_setting(record.id, "deeplinks", False)
     assert menu(-777, 15) == "https://t.me/c/777/15"
     assert peer(42)[1] == {"Public link": "https://t.me/ada?profile", "ID deeplink": "tg://openmessage?user_id=42",
@@ -294,6 +310,8 @@ def test_deep_links():
 
     change_setting(record.id, "in_profiles", False)
     assert not extera_host._menu_list({"type": "PROFILE_ACTION_MENU"}) and extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
+    change_setting(record.id, "chat", False)
+    assert not extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
     change_setting(record.id, "in_messages", False)
     assert menu(-777, 15) is None
     failures = [line for line in logs[first_log:] if "failed" in line]
