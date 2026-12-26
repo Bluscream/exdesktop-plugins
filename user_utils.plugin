@@ -1,3 +1,4 @@
+# -*- mode: python -*-
 """Adds Copy Link, Copy Profile and Set Label to the profile menu, and tags to people in chats."""
 
 import json

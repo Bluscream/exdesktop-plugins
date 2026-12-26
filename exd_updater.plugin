@@ -1,3 +1,4 @@
+# -*- mode: python -*-
 """Opens exDesktop's own update window from the main menu."""
 
 from base_plugin import BasePlugin, MenuItemData, MenuItemType

@@ -1,3 +1,4 @@
+# -*- mode: python -*-
 """Reminds you to turn on Streamer Mode when a stream or recording starts.
 
 exDesktop lets a plugin toggle Streamer Mode but not read whether it is on, so toggling it

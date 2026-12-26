@@ -1,3 +1,4 @@
+# -*- mode: python -*-
 """Shows the state of Telegram's datacenters and shares it with a chat command.
 
 Status, outages and lags come from OctoGram's public checker. Your own pings are measured against
