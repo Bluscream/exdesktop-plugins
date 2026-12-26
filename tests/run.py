@@ -200,8 +200,11 @@ def test_deep_links():
         for row in [column.getChildAt(i) for i in range(column.getChildCount())]:
             with extera_host._plugin_context(record.id):
                 row._click(row)
-            assert copied[-1] == row._props["subtitle"], "a row shows the link it copies"
             rows[row._props["title"]] = copied.pop()
+            if row._props["title"] != "Copy All":
+                assert rows[row._props["title"]] == row._props["subtitle"], "a row shows the link it copies"
+        assert list(rows)[-1] == "Copy All"
+        assert rows.pop("Copy All").split("\n") == list(rows.values()), "every link in the order of the list"
         return dialog._title, rows
 
     def peer(dialog, kind="PROFILE_ACTION_MENU"):

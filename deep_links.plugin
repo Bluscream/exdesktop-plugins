@@ -14,7 +14,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 __description__ = "Adds Copy Link to profiles, chats and messages. It lists every link and deeplink that works: by username, id or phone number, and for messages the sender, topic and source of a forward. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -125,7 +125,7 @@ class DeepLinksPlugin(BasePlugin):
 
     @staticmethod
     def _choose(title, rows):
-        """Copy the only link right away, or let the user pick one."""
+        """Copy the only link right away, or let the user pick one or all."""
         if len(rows) == 1:
             copy_to_clipboard(rows[0][1])
             return
@@ -136,7 +136,10 @@ class DeepLinksPlugin(BasePlugin):
             copy_to_clipboard(link)
 
         ui = exd_ui.md3
-        dialog.set_view(ui.Column(*[ui.Row(name, link, on_click=lambda view, link=link: pick(link)) for name, link in rows]))
+        dialog.set_view(ui.Column(
+            *[ui.Row(name, link, on_click=lambda view, link=link: pick(link)) for name, link in rows],
+            ui.Row("Copy All", "%d links, one per line" % len(rows),
+                   on_click=lambda view: pick("\n".join(link for _, link in rows)))))
         dialog.show()
 
     # Menus of profiles and chats
