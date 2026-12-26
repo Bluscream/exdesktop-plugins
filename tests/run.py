@@ -55,8 +55,7 @@ extera_host._init({"plugins": str(host_dir / "plugins"), "settings": str(host_di
 
 
 def install(name):
-    # The plugin called Bluscream keeps its first id, so saved labels survive the rename.
-    path = str(ROOT / ({"user_utils": "bluscream"}.get(name, name) + ".plugin"))
+    path = str(ROOT / (name + ".plugin"))
     findings = plugin_guard.scan(path)["findings"]
     assert not findings, findings
     info = extera_host._install({"path": path})

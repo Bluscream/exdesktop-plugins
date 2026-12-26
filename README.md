@@ -2,7 +2,7 @@
 
 Plugins for [exDesktop](https://github.com/metawka/exDesktop) 7.5.4.1 or newer. Open a `.plugin` file with exDesktop to install it.
 
-- **Bluscream**: adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels (Set Label… in the profile menu), their account type and their datacenter, such as `scammer · bot · DC4 AMS`.
+- **User Utils**: adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels (Set Label… in the profile menu), their account type and their datacenter, such as `scammer · bot · DC4 AMS`.
 - **Deep Links**: adds Copy Link entries where Telegram has none: profiles, chats, message senders, the source of forwards, and message links by id.
 - **DM Media Spoiler**: reminds you to turn on Streamer Mode when OBS or a Linux screencast starts. It does not hide anything itself, because exDesktop lets plugins toggle Streamer Mode but not read whether it is on.
 - **exDesktop Updater**: opens exDesktop's own update window from the main menu.

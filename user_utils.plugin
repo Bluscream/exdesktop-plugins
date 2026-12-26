@@ -16,8 +16,8 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
-__name__ = "Bluscream"
-__version__ = "1.5.0"
+__name__ = "User Utils"
+__version__ = "1.5.1"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
