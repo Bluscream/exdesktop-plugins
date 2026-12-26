@@ -136,13 +136,6 @@ def wait_for(condition):
 def test_user_utils():
     extera_host.set_setting("user_utils", "dc_tags", False)
     record = install("user_utils")
-    for dialog in (42, -1234567890, -5):
-        click("PROFILE_ACTION_MENU", dialog, "Copy Link")
-    for app in (1, 2):
-        extera_host.set_setting(record.id, "link_app", app)
-        click("PROFILE_ACTION_MENU", 42, "Copy Link")
-    assert copied == ["tg://chat?id=42", "https://t.me/c/1234567890/1", "tg://chat?id=-5",
-                      "tg://openmessage?user_id=42", "tg://user?id=42"], copied
     click("PROFILE_ACTION_MENU", 42, "Copy Profile")
     print(copied[-1])
     assert copied[-1] == "\n".join((
@@ -159,7 +152,55 @@ def test_user_utils():
     assert "Profile Link: https://t.me/c/1234567890/1" in copied[-1]
     click("PROFILE_ACTION_MENU", -5, "Copy Profile")
     assert "(bot): `-5`" in copied[-1]
-    assert len(record.instance.create_settings()) == 16
+    assert len(record.instance.create_settings()) == 13
+    extera_host._deactivate(record)
+
+
+def test_deep_links():
+    copied.clear()
+    PEERS[-777] = {"type": "channel", "bare_id": "777", "name": "News", "username": "news"}
+    messages = {}
+    extera.message_info = lambda dialog, ident: json.dumps(messages.get((dialog, ident), {}))
+    record = install("deep_links")
+
+    def message(dialog, ident, peer_type, **data):
+        messages[dialog, ident] = {"id": ident, "dialog_id": dialog, "peer_type": peer_type, "sender_id": 42, **data}
+
+    def menu(dialog, ident):
+        items = extera_host._menu_list({"type": "MESSAGE_CONTEXT_MENU", "dialog_id": dialog, "message_id": ident})
+        result = {}
+        for item in items:
+            extera_host._menu_click({"id": item["id"], "context": {"dialog_id": dialog, "message_id": ident}})
+            result[item["text"]] = copied.pop()
+        return result
+    for dialog, link in ((42, "tg://chat?id=42"), (-1234567890, "https://t.me/c/1234567890/1"), (-5, "tg://chat?id=-5")):
+        for kind in ("PROFILE_ACTION_MENU", "CHAT_ACTION_MENU"):
+            click(kind, dialog, "Copy Link")
+            assert copied.pop() == link
+    message(-1234567890, 9, "channel")
+    assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://chat?id=42"}
+    message(-1234567890, 10, "channel", out=True)
+    assert menu(-1234567890, 10) == {}, "no link to yourself"
+    message(-5, 11, "chat", fwd_from_id=-777, fwd_msg_id=30, sender_id=-1234567890)
+    assert menu(-5, 11) == {"Copy Original Link": "https://t.me/news/30", "Copy Sender Link": "https://t.me/c/1234567890/1"}
+    message(42, 12, "user", fwd_from_id=-1234567890, fwd_msg_id=31)
+    assert menu(42, 12) == {"Copy Original Link": "https://t.me/c/1234567890/31"}
+    message(42, 13, "user", fwd_from_id=43)
+    assert menu(42, 13) == {"Copy Original Link": "tg://chat?id=43"}
+    message(42, 14, "user", fwd_date=1700000000)
+    assert menu(42, 14) == {}, "the source is hidden"
+    message(-777, 15, "channel", post=True, sender_id=-777)
+    assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15"}
+    for app, link in ((1, "tg://openmessage?user_id=42"), (2, "tg://user?id=42")):
+        extera_host.set_setting(record.id, "link_app", app)
+        assert menu(-1234567890, 9) == {"Copy Sender Link": link}
+    extera_host.set_setting(record.id, "sender", False)
+    assert menu(-1234567890, 9) == {}
+    settings = record.instance.create_settings()
+    assert len(settings) == 10
+    with extera_host._plugin_context(record.id):
+        settings[1].on_change(False)
+    assert not extera_host._menu_list({"type": "PROFILE_ACTION_MENU"}) and extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
     extera_host._deactivate(record)
 
 

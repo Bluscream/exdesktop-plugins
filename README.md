@@ -2,7 +2,8 @@
 
 Plugins for [exDesktop](https://github.com/metawka/exDesktop) 7.5.4.1 or newer. Open a `.plugin` file with exDesktop to install it.
 
-- **Bluscream**: adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Tags people in groups with your own labels (Set Label… in the profile menu), their account type and their datacenter, such as `scammer · bot · DC4 AMS`.
+- **Bluscream**: adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels (Set Label… in the profile menu), their account type and their datacenter, such as `scammer · bot · DC4 AMS`.
+- **Deep Links**: adds Copy Link entries where Telegram has none: profiles, chats, message senders, the source of forwards, and message links by id.
 - **DM Media Spoiler**: reminds you to turn on Streamer Mode when OBS or a Linux screencast starts. It does not hide anything itself, because exDesktop lets plugins toggle Streamer Mode but not read whether it is on.
 - **exDesktop Updater**: opens exDesktop's own update window from the main menu.
 - **Telegram Status**: shows in a window from the main menu whether Telegram's datacenters are up, with their pings and last outages. Sending `.status` in a chat replaces it with the current status. This also happens when you schedule the command: the status is then sent right away, because exDesktop does not tell plugins that a message is scheduled.

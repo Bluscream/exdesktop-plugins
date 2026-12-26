@@ -1,0 +1,136 @@
+# -*- mode: python -*-
+"""Adds Copy Link entries where Telegram has none: profiles, chats, message senders and forwards."""
+
+from android_utils import copy_to_clipboard
+from base_plugin import BasePlugin, MenuItemData, MenuItemType
+from client_utils import get_messages_controller
+from hook_utils import find_class
+from ui.settings import Divider, Header, Selector, Switch
+
+__id__ = "deep_links"
+__name__ = "Deep Links"
+__version__ = "1.0.0"
+__description__ = "Adds Copy Link entries where Telegram has none: profiles, chats, message senders, the source of forwards, and message links by id."
+__author__ = "Bluscream"
+__icon__ = "exteraPlugins/1"
+__category__ = "utilities"
+__desktop__ = True
+__desktop_os__ = "windows"
+__desktop_min_version__ = "7.5.4.1"
+__requirements__ = []
+__permissions__ = ["ui", "messages.read", "hooks"]
+
+PATTERNS = {
+    # No link by id opens in every app, so each one gets its own.
+    "user_links": {"exDesktop": "tg://chat?id=%d", "Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
+    "group_link": "tg://chat?id=-%d",
+    "private_post": "https://t.me/c/%d/%d",
+    "public_post": "https://t.me/%s/%d",
+    "basic_group": "TL_chat",
+    "chat_screen": "org.telegram.ui.ChatActivity",
+}
+# Setting, menu text, name in the settings, explanation
+MESSAGE_LINKS = (
+    ("original", "Copy Original Link", "Source of forwarded messages", "The original post, or the person it came from."),
+    ("sender", "Copy Sender Link", "Sender of a message", "In groups."),
+    ("by_id", "Copy ID Link", "Message link by id",
+     "In public groups and channels, where Telegram's own link uses the username. Only opens for members."),
+)
+FIRST_ACTION = 0x4C494E4B  # any number other plugins are unlikely to use
+
+
+def channel_post(channel_id, post_id):
+    """A public link if there is one, because it opens for everybody."""
+    channel = get_messages_controller().getChat(channel_id)
+    username = channel and channel.username
+    return PATTERNS["public_post"] % (username, post_id) if username else PATTERNS["private_post"] % (channel_id, post_id)
+
+
+class DeepLinksPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._menus = {}
+
+    def on_plugin_load(self):
+        for key, menu in (("profile", MenuItemType.PROFILE_ACTION_MENU), ("chat", MenuItemType.CHAT_ACTION_MENU)):
+            self._show_menu(key, menu, self.get_setting(key, True))
+        chat = find_class(PATTERNS["chat_screen"])
+        self.hook_all_methods(chat, "fillMessageMenu", after=self._fill)
+        self.hook_all_methods(chat, "processSelectedOption", before=self._picked)
+
+    def _show_menu(self, key, menu, enabled):
+        item = self._menus.pop(key, None)
+        if item:
+            self.remove_menu_item(item)
+        if enabled:
+            self._menus[key] = self.add_menu_item(MenuItemData(
+                menu_type=menu, text="Copy Link", icon="msg_link", on_click=self._copy_peer))
+
+    def _user_link(self, user_id):
+        return list(PATTERNS["user_links"].values())[self.get_setting("link_app", 0)] % user_id
+
+    def _copy_peer(self, context):
+        user, chat = context.get("user"), context.get("chat")
+        if user is not None:
+            copy_to_clipboard(self._user_link(user.id))
+        elif chat is not None:
+            copy_to_clipboard(PATTERNS["group_link"] % chat.id if type(chat).__name__ == PATTERNS["basic_group"]
+                              else PATTERNS["private_post"] % (chat.id, 1))
+
+    # Message menu
+
+    def _peer_link(self, peer):
+        if peer.user_id:
+            return self._user_link(peer.user_id)
+        return PATTERNS["private_post"] % (peer.channel_id, 1) if peer.channel_id else None
+
+    def _original(self, message):
+        source = message.fwd_from and message.fwd_from.from_id
+        if not source:
+            return None
+        post = message.fwd_from.channel_post
+        return channel_post(source.channel_id, post) if source.channel_id and post else self._peer_link(source)
+
+    def _sender(self, message):
+        in_group = message.dialog_id < 0 and not message.post
+        return self._peer_link(message.from_id) if in_group and not message.out else None
+
+    def _by_id(self, message):
+        channel_id = message.peer_id.channel_id
+        channel = get_messages_controller().getChat(channel_id) if channel_id else None
+        return PATTERNS["private_post"] % (channel_id, message.id) if channel and channel.username else None
+
+    def _links(self, message):
+        """Menu text and link of every entry that makes sense for this message, by action number."""
+        find = {"original": self._original, "sender": self._sender, "by_id": self._by_id}
+        links = {}
+        for index, (key, text, _, _) in enumerate(MESSAGE_LINKS):
+            link = find[key](message) if self.get_setting(key, True) else None
+            if link:
+                links[FIRST_ACTION + index] = (text, link)
+        return links
+
+    def _fill(self, param):
+        message, _, labels, actions = param.args[:4]
+        for action, (text, _) in self._links(message.messageOwner).items():
+            labels.add(text)
+            actions.add(action)
+
+    def _picked(self, param):
+        action = int(param.args[0])
+        if FIRST_ACTION <= action < FIRST_ACTION + len(MESSAGE_LINKS):
+            copy_to_clipboard(self._links(param.thisObject.selectedObject.messageOwner)[action][1])
+
+    def create_settings(self):
+        return [
+            Header(text="Copy Link in menus"),
+            Switch(key="profile", text="Profiles", default=True, subtext="In the More menu.",
+                   on_change=lambda on: self._show_menu("profile", MenuItemType.PROFILE_ACTION_MENU, on)),
+            Switch(key="chat", text="Chats", default=True, subtext="In a chat's menu, under Plugins.",
+                   on_change=lambda on: self._show_menu("chat", MenuItemType.CHAT_ACTION_MENU, on)),
+            Header(text="In the menu of a message"),
+            *[Switch(key=key, text=name, default=True, subtext=about) for key, _, name, about in MESSAGE_LINKS],
+            Header(text="Links to people"),
+            Selector(key="link_app", text="Open in", default=0, items=list(PATTERNS["user_links"])),
+            Divider(text="No link by id opens in every app, and the app must have seen that person before."),
+        ]

@@ -1,5 +1,5 @@
 # -*- mode: python -*-
-"""Adds Copy Link, Copy Profile and Set Label to the profile menu, and tags to people in chats."""
+"""Adds Copy Profile and Set Label to the profile menu, and tags to people in chats."""
 
 import json
 import os
@@ -17,8 +17,8 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "Bluscream"
-__version__ = "1.4.0"
-__description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
+__version__ = "1.5.0"
+__description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
 __category__ = "utilities"
@@ -229,8 +229,7 @@ class UserUtilsPlugin(BasePlugin):
     def on_plugin_load(self):
         self._apply_datacenters(self.get_setting("dc_tags", True))
         self._tags = exd_ui.part(PATTERNS["tag_part"], self._tag)
-        for text, icon, action in (("Copy Link", "msg_link", self._copy_link), ("Copy Profile", "msg_copy", self._copy_profile),
-                                   ("Set Label…", "msg_edit", self._edit_label)):
+        for text, icon, action in (("Copy Profile", "msg_copy", self._copy_profile), ("Set Label…", "msg_edit", self._edit_label)):
             self.add_menu_item(MenuItemData(
                 menu_type=MenuItemType.PROFILE_ACTION_MENU, text=text, icon=icon, on_click=action))
 
@@ -301,11 +300,6 @@ class UserUtilsPlugin(BasePlugin):
         self.set_setting("labels", labels)
         self._refresh_tags()
 
-    def _copy_link(self, context):
-        user, chat = context.get("user"), context.get("chat")
-        if user is not None or chat is not None:
-            copy_to_clipboard(link_for(user, chat, list(PATTERNS["user_links"])[self.get_setting("link_app", 0)]))
-
     def _copy_profile(self, context):
         user, chat = context.get("user"), context.get("chat")
         if user is None and chat is None:
@@ -324,10 +318,6 @@ class UserUtilsPlugin(BasePlugin):
             Switch(key="dc_tags", text="Add Datacenter tags to users", default=True, on_change=self._apply_datacenters,
                    subtext="Shown next to names in groups. Needs a visible profile photo."),
             Selector(key="dc_style", text="Tag text", default=0, items=["DC4 AMS", "DC4", "AMS"], on_change=self._refresh_tags),
-            Header(text="Links"),
-            Selector(key="link_app", text="Links to people open in", default=0, items=list(PATTERNS["user_links"])),
-            Divider(text="No link by id opens in every app, and the app must have seen that person before. "
-                         "Copy Profile lists all of them. Links to channels and supergroups work everywhere, for members."),
             Header(text="Copy Profile"),
             Switch(key="phone", text="Include the phone number", default=False, subtext="Only when you can see it."),
         ]
