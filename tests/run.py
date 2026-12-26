@@ -158,6 +158,7 @@ def test_user_utils():
     assert len(record.instance.create_settings()) == 16
     extera_host._deactivate(record)
 
+
 def test_datacenter_tags():
     import tl_runtime
     commands, asked = [], []
@@ -209,6 +210,41 @@ def test_datacenter_tags():
     extera_host._deactivate(record)
     time.sleep(2)
     assert not [t for t in threading.enumerate() if t.name == "user-utils"]
+
+
+def test_datacenter_lookups_recover():
+    import tl_runtime
+    extera.ui_command = lambda raw: "{}"
+    extera_host.set_setting("user_utils", "dc_tags", True)
+    PEERS.update({ident: {"type": "user", "bare_id": str(ident), "access_hash": "9", "name": "Later"} for ident in (70, 71)})
+    record = install("user_utils")
+    module, centers = sys.modules[record.id], record.instance._datacenters
+    module.LOOKUP_DELAY = 0.1
+    tl = module.TLRPC
+    answers, asked = [tl_runtime.TL_error(420, "FLOOD_WAIT_1")], []
+
+    def send(request, callback, account=None):
+        ids = [person.user_id for person in request.id]
+        asked.append(ids)
+        if answers:
+            callback(None, answers.pop())
+        else:
+            callback(tl_runtime.Vector([tl.TL_user(id=i, photo=tl.TL_userProfilePhoto(photo_id=1, dc_id=2)) for i in ids]), None)
+    module.send_request = send
+    centers.get(70, -1234567890, 7)
+    assert wait_for(lambda: centers.known.get(70) == 2), "asked again after the wait Telegram demanded"
+    assert asked == [[70], [70]], asked
+
+    module.MAX_REMEMBERED = 2
+    centers.known = {1: 1, 2: 2, 3: 3}
+    centers.get(71, -1234567890, 7)
+    assert wait_for(lambda: centers.known == {71: 2}), centers.known
+    assert centers.get(70, -1234567890, 7) is None
+    assert wait_for(lambda: centers.known.get(70) == 2), "forgotten people are asked about again"
+    centers.asked = {1, 2}
+    centers.get(3, -1234567890, 7)
+    assert centers.asked == {3}, "the list of people asked about does not grow forever"
+    extera_host._deactivate(record)
 
 
 def test_labels_and_account_tags():
@@ -285,7 +321,8 @@ def test_spoiler():
     extera_host.set_setting("dm_media_spoiler_exd", "obs_password", "right")
     record = install("dm_media_spoiler_exd")
     plugin = record.instance
-    sys.modules[record.id].POLL_SECONDS = 0.1
+    module = sys.modules[record.id]
+    module.POLL_SECONDS = module.RETRY_SECONDS = 0.1
     reminders = []
     plugin._remind = lambda: reminders.append(1)
     assert wait_for(lambda: plugin._note == "Connected to OBS."), (record_note, plugin._note)
@@ -303,10 +340,12 @@ def test_spoiler():
     assert wait_for(lambda: len(reminders) == 2)
     assert len(plugin.create_settings()) == 9
     type(plugin)._remind(plugin)
+    extera_host.set_setting(record.id, "obs_url", "ws://127.0.0.1:1")
+    assert wait_for(lambda: "cannot be reached" in plugin._note), "a new address is used without a restart: " + plugin._note
     extera_host._deactivate(record)
     time.sleep(3)
     assert not [t for t in threading.enumerate() if t.name == "dm-media-spoiler"]
-    assert alerts and "Streamer Mode" in str(alerts[-1]), alerts
+    assert alerts and "Streamer Mode" in str(alerts[-1]) and "A stream or recording started" in str(alerts[-1]), alerts
 
 
 failed = 0

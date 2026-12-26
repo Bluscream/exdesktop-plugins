@@ -21,7 +21,7 @@ from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "dm_media_spoiler_exd"
 __name__ = "DM Media Spoiler"
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 __description__ = "Reminds you to turn on Streamer Mode when OBS or a screencast starts. It does not hide anything by itself."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -106,10 +106,12 @@ class DmMediaSpoilerPlugin(BasePlugin):
                 self.log(text)
 
     def _follow_obs(self):
-        obs = Obs(self.get_setting("obs_url", OBS_ADDRESS), self.get_setting("obs_password", "") or "")
+        address = self.get_setting("obs_url", OBS_ADDRESS)
+        obs = Obs(address, self.get_setting("obs_password", "") or "")
         try:
             self._obs_note("Connected to OBS.")
-            while self.get_setting("detect_obs", True) and not self._stop.is_set():
+            while (self.get_setting("detect_obs", True) and self.get_setting("obs_url", OBS_ADDRESS) == address
+                   and not self._stop.is_set()):
                 self._update("obs", obs.active("GetStreamStatus") or (
                     self.get_setting("obs_include_recording", False) and obs.active("GetRecordStatus")))
                 self._stop.wait(POLL_SECONDS)
@@ -136,7 +138,7 @@ class DmMediaSpoilerPlugin(BasePlugin):
 
     def _remind(self):
         dialog = AlertDialogBuilder(None)
-        dialog.set_title("You are live")
+        dialog.set_title("A stream or recording started")
         dialog.set_message("Your chats are visible unless Streamer Mode is on. "
                            "Only toggle it if it is off, because the button switches it either way.")
         dialog.set_positive_button("Toggle Streamer Mode", lambda *_: Browser.openUrl(None, STREAMER_LINK))

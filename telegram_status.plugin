@@ -14,13 +14,13 @@ import exd_ui
 from android.widget import LinearLayout, TextView
 from android_utils import copy_to_clipboard, dp, run_on_ui_thread
 from base_plugin import BasePlugin, HookResult, HookStrategy, MenuItemData, MenuItemType
-from client_utils import get_connections_manager, get_last_fragment, send_text
+from client_utils import get_connections_manager, get_current_dialog_id, get_last_fragment, send_text
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "telegram_status"
 __name__ = "Telegram Status"
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 __description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -44,6 +44,7 @@ DOWN = ("🔴", "Down")
 CONNECTION = {1: "Connecting", 2: "No network", 3: "Connected", 4: "Connecting to the proxy", 5: "Updating"}
 COMMANDS = ".status, .tgstatus"
 STALE_SECONDS = 1800
+GENERAL_TOPIC = 1
 # Color and square for pings below each limit in milliseconds. Messages cannot have colored text, hence the squares.
 PING_LEVELS = ((80, 0xFF5DC26A, "🟩"), (150, 0xFFE5A64E, "🟧"), (float("inf"), 0xFFE05A5A, "🟥"))
 MUTED = 0xFF8A939B
@@ -83,6 +84,8 @@ class Report:
     def __init__(self, data, own):
         self.checked = int(data["last_refresh"])
         self.centers = {int(row["dc_id"]): row for row in data["status"] if int(row["dc_id"]) in DATACENTERS}
+        if not self.centers:
+            raise ValueError("no datacenters in the status")
         self.own = own
 
     def state(self, dc):
@@ -173,7 +176,7 @@ class TelegramStatusPlugin(BasePlugin):
         def work():
             try:
                 report = fetch(with_own)
-            except (requests.RequestException, OSError, ValueError, KeyError) as e:
+            except (requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
                 self.log("The status could not be loaded: %s" % type(e).__name__)
                 report = None
             run_on_ui_thread(lambda: done(report))
@@ -187,8 +190,13 @@ class TelegramStatusPlugin(BasePlugin):
         if not text or text not in commands:
             return HookResult()
         peer = params.peer
-        # A reply to the topic's first message is what keeps an answer inside the topic.
-        reply = params.replyToMsg.getId() if params.replyToMsg else get_last_fragment().getTopicId()
+        if params.replyToMsg:
+            reply = params.replyToMsg.getId()
+        else:
+            # A reply to the topic's first message is what keeps an answer inside the topic. The open topic only
+            # counts for the open chat, and General needs no reply, which would point at the group's first message.
+            topic = get_last_fragment().getTopicId() if get_current_dialog_id() == peer else 0
+            reply = topic if topic != GENERAL_TOPIC else 0
         with_own = self.get_setting("share_own", False)
 
         def send(report):

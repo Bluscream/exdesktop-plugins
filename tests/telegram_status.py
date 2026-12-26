@@ -19,8 +19,9 @@ extera = types.ModuleType("_extera")
 extera.send_message = lambda *args: sent.append(args)
 extera.copy = copied.append
 extera.connection_state = lambda: 3
-extera.current_topic = lambda: 77
-extera.current_peer = lambda: -5
+open_chat = {"peer": -5, "topic": 77}
+extera.current_topic = lambda: open_chat["topic"]
+extera.current_peer = lambda: open_chat["peer"]
 extera.sbx_owner = extera.sbx_push = extera.sbx_pop = None
 extera.__getattr__ = lambda name: (lambda *args: None)
 sys.modules["_extera"] = extera
@@ -56,8 +57,8 @@ real_fetch = module.fetch
 module.BulletinHelper = types.SimpleNamespace(show_error=toasts.append)
 
 
-def send(text, reply=0):
-    return extera_host._send_hook({"peer": -5, "text": text, "reply_to": reply})["strategy"]
+def send(text, reply=0, peer=-5):
+    return extera_host._send_hook({"peer": peer, "text": text, "reply_to": reply})["strategy"]
 
 
 def wait_for(condition):
@@ -88,13 +89,27 @@ def test_command():
     assert reply == 9 and "🟩 38 ms, 🟩 14 ms from me" in text and asked == [False, True]
 
 
+def test_topic_only_for_the_open_chat():
+    module.fetch = lambda own: module.Report(DATA, {})
+    for peer, topic, expected in ((-6, 77, 0), (-5, 1, 0), (-5, 77, 77)):
+        open_chat["topic"] = topic
+        assert send("/status", peer=peer) == "cancel"
+        wait_for(lambda: sent)
+        target, _, _, reply = sent.pop()
+        assert (target, reply) == (peer, expected), (target, reply, expected)
+
+
 def test_failure_sends_nothing():
     def broken(own):
         raise module.requests.ConnectionError()
-    module.fetch = broken
-    assert send("/status") == "cancel"
-    wait_for(lambda: toasts)
-    assert not sent and "nothing was sent" in toasts[-1]
+    # A changed format must fail like an unreachable server, not swallow the message or report all online.
+    for fetch in (broken, lambda own: module.Report({"last_refresh": None, "status": []}, {}),
+                  lambda own: module.Report({"last_refresh": NOW, "status": []}, {})):
+        module.fetch = fetch
+        del toasts[:]
+        assert send("/status") == "cancel"
+        wait_for(lambda: toasts)
+        assert not sent and "nothing was sent" in toasts[-1]
 
 
 def test_window():

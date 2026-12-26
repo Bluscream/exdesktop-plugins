@@ -16,7 +16,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 __description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -133,6 +133,8 @@ class Datacenters:
         dc = self.known.get(user_id)
         if dc is None and user_id not in self.asked:
             with self.lock:
+                if len(self.asked) >= MAX_REMEMBERED:
+                    self.asked.clear()
                 self.asked.add(user_id)
                 self.waiting[user_id] = (dialog_id, message_id)
             self.wake.set()
@@ -178,7 +180,10 @@ class Datacenters:
                         found[user.id] = dc
         if found and not self.stopped.is_set():
             if len(self.known) > MAX_REMEMBERED:
+                # Start over, and ask again about whoever shows up, or their tags would be gone until a restart.
                 self.known = {}
+                with self.lock:
+                    self.asked.clear()
             self.known.update(found)
             self._save()
             self.on_found()
@@ -198,8 +203,8 @@ class Datacenters:
             return response.objects
         text = str(getattr(error, "text", ""))
         self.log("Telegram did not answer a datacenter lookup: %s" % text)
-        if text.startswith(PATTERNS["flood_wait"]):
-            self.stopped.wait(int(text.rpartition("_")[2]))
+        if text.startswith(PATTERNS["flood_wait"]) and not self.stopped.wait(int(text.rpartition("_")[2])):
+            return self._ask(people)
         return []
 
     def _save(self):
@@ -291,6 +296,7 @@ class UserUtilsPlugin(BasePlugin):
             labels[str(user_id)] = {"text": text, "color": color}
         self.set_setting("labels", labels)
         self._refresh_tags()
+
     def _copy_link(self, context):
         user, chat = context.get("user"), context.get("chat")
         if user is not None or chat is not None:
