@@ -176,83 +176,100 @@ def test_deep_links():
     copied.clear()
     first_log = len(logs)
     PEERS[-777] = {"type": "channel", "bare_id": "777", "name": "News", "username": "news"}
-    messages = {}
+    PEERS[-888] = {"type": "channel", "bare_id": "888", "name": "Forum", "megagroup": True, "forum": True}
+    PEERS[-889] = {"type": "channel", "bare_id": "889", "name": "Open forum", "username": "forum", "megagroup": True, "forum": True}
+    PEERS[44] = {"type": "user", "bare_id": "44", "name": "Phone only", "phone": "4915"}
+    messages, dialogs = {}, []
     extera.message_info = lambda dialog, ident: json.dumps(messages.get((dialog, ident), {}))
     record = install("deep_links")
+    module = sys.modules[record.id]
+    real_show = module.AlertDialogBuilder.show
+    module.AlertDialogBuilder.show = lambda dialog: dialogs.append(dialog) or real_show(dialog)
 
     def message(dialog, ident, peer_type, **data):
         messages[dialog, ident] = {"id": ident, "dialog_id": dialog, "peer_type": peer_type, "sender_id": 42, **data}
 
+    def offered():
+        """What a click led to: every row of the list, clicked, or the link that was copied right away."""
+        if not dialogs:
+            return copied.pop() if copied else None
+        dialog = dialogs.pop()
+        assert not copied, "nothing is copied before the user picks a link"
+        column = dialog._view
+        rows = {}
+        for row in [column.getChildAt(i) for i in range(column.getChildCount())]:
+            with extera_host._plugin_context(record.id):
+                row._click(row)
+            assert copied[-1] == row._props["subtitle"], "a row shows the link it copies"
+            rows[row._props["title"]] = copied.pop()
+        return dialog._title, rows
+
+    def peer(dialog, kind="PROFILE_ACTION_MENU"):
+        click(kind, dialog, "Copy Link…")
+        return offered()
+
     def menu(dialog, ident):
         items = extera_host._menu_list({"type": "MESSAGE_CONTEXT_MENU", "dialog_id": dialog, "message_id": ident})
-        result = {}
-        for item in items:
-            extera_host._menu_click({"id": item["id"], "context": {"peer": dialog, "message_id": ident}})
-            result[item["text"]] = copied.pop()
-        return result
-    def profile_menu():
-        return [i["text"] for i in extera_host._menu_list({"type": "PROFILE_ACTION_MENU"})]
+        if not items:
+            return None
+        [item] = items
+        assert item["text"] == "Copy Link…"
+        extera_host._menu_click({"id": item["id"], "context": {"peer": dialog, "message_id": ident}})
+        found = offered()
+        return found if isinstance(found, str) else found[1]
+    ada = ("Copy link: Ada L_ove", {
+        "Public link": "https://t.me/ada?profile", "Public deeplink": "tg://resolve?domain=ada&profile",
+        "ID deeplink": "tg://openmessage?user_id=42",
+        "Phone link": "https://t.me/+491701234567?profile", "Phone deeplink": "tg://resolve?phone=491701234567&profile"})
+    assert peer(42) == ada and peer(42, "CHAT_ACTION_MENU") == ada
+    assert list(peer(42)[1]) == list(ada[1]), "in this order"
+    assert peer(44)[1] == {"ID deeplink": "tg://openmessage?user_id=44", "Phone link": "https://t.me/+4915?profile",
+                           "Phone deeplink": "tg://resolve?phone=4915&profile"}
+    assert peer(43) == "tg://openmessage?user_id=43", "a single link is copied right away"
+    assert peer(-5) == "tg://chat?id=-5"
+    assert peer(-1234567890) == ("Copy link: Big", {"ID link": "https://t.me/c/1234567890/1",
+                                                    "ID deeplink": "tg://privatepost?channel=1234567890&post=1"})
+    assert peer(-777)[1] == {"Public link": "https://t.me/news", "Public deeplink": "tg://resolve?domain=news",
+                             "ID link": "https://t.me/c/777/1", "ID deeplink": "tg://privatepost?channel=777&post=1"}
 
-    def change(index, value):
-        extera_host._settings_items(record.id)
-        extera_host._setting_changed({"id": record.id, "index": index, "value": value})
-    assert profile_menu() == ["Copy Link", "Copy Deeplink", "Copy Public Link", "Copy Public Deeplink",
-                              "Copy Phone Link", "Copy Phone Deeplink"], "each deeplink sits below its link"
-    for dialog, link, deeplink in ((42, "tg://openmessage?user_id=42", "tg://openmessage?user_id=42"),
-                                   (-1234567890, "https://t.me/c/1234567890/1", "tg://privatepost?channel=1234567890&post=1"),
-                                   (-5, "tg://chat?id=-5", "tg://chat?id=-5")):
-        for kind in ("PROFILE_ACTION_MENU", "CHAT_ACTION_MENU"):
-            click(kind, dialog, "Copy Link")
-            assert copied.pop() == link
-            click(kind, dialog, "Copy Deeplink")
-            assert copied.pop() == deeplink
-    for dialog, text, link in ((42, "Copy Public Link", "https://t.me/ada?profile"), (-777, "Copy Public Link", "https://t.me/news"),
-                               (42, "Copy Phone Link", "https://t.me/+491701234567?profile"),
-                               (42, "Copy Public Deeplink", "tg://resolve?domain=ada&profile"),
-                               (-777, "Copy Public Deeplink", "tg://resolve?domain=news"),
-                               (42, "Copy Phone Deeplink", "tg://resolve?phone=491701234567&profile")):
-        click("PROFILE_ACTION_MENU", dialog, text)
-        assert copied.pop() == link
-    for dialog, text in ((43, "Copy Public Link"), (43, "Copy Phone Link"), (-5, "Copy Public Link"), (-5, "Copy Phone Link"),
-                         (43, "Copy Public Deeplink"), (-5, "Copy Phone Deeplink")):
-        click("PROFILE_ACTION_MENU", dialog, text)
-        assert not copied, "nothing to copy"
-    PEERS[-888] = {"type": "channel", "bare_id": "888", "name": "Forum", "megagroup": True, "forum": True}
     message(-888, 16, "channel", topic_id=4)
-    assert list(menu(-888, 16).items()) == [
-        ("Copy Sender Link", "tg://openmessage?user_id=42"), ("Copy Topic Link", "https://t.me/c/888/4"),
-        ("Copy Topic Deeplink", "tg://privatepost?channel=888&post=4")], "no deeplink entry for a link that already is one"
-    PEERS[-889] = {"type": "channel", "bare_id": "889", "name": "Open forum", "username": "forum", "megagroup": True, "forum": True}
+    assert menu(-888, 16) == {"Sender deeplink": "tg://openmessage?user_id=42", "Topic link": "https://t.me/c/888/4",
+                              "Topic deeplink": "tg://privatepost?channel=888&post=4"}
     message(-889, 16, "channel", topic_id=4, out=True)
-    assert menu(-889, 16) == {"Copy Topic Link": "https://t.me/forum/4", "Copy Topic Deeplink": "tg://resolve?domain=forum&post=4",
-                              "Copy ID Link": "https://t.me/c/889/16", "Copy ID Deeplink": "tg://privatepost?channel=889&post=16"}
+    assert menu(-889, 16) == {"Topic link": "https://t.me/forum/4", "Topic deeplink": "tg://resolve?domain=forum&post=4",
+                              "Message ID link": "https://t.me/c/889/16", "Message ID deeplink": "tg://privatepost?channel=889&post=16"}
     message(-1234567890, 17, "channel", topic_id=1)
-    assert "Copy Topic Link" not in menu(-1234567890, 17), "groups without topics report topic 1"
-    message(-1234567890, 9, "channel")
-    assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://openmessage?user_id=42"}
+    assert menu(-1234567890, 17) == "tg://openmessage?user_id=42", "groups without topics report topic 1"
     message(-1234567890, 10, "channel", out=True)
-    assert menu(-1234567890, 10) == {}, "no link to yourself"
+    assert menu(-1234567890, 10) is None, "no entry without a link"
     message(-5, 11, "chat", fwd_from_id=-777, fwd_msg_id=30, sender_id=-1234567890)
-    assert list(menu(-5, 11).items()) == [
-        ("Copy Original Link", "https://t.me/news/30"), ("Copy Original Deeplink", "tg://resolve?domain=news&post=30"),
-        ("Copy Sender Link", "https://t.me/c/1234567890/1"), ("Copy Sender Deeplink", "tg://privatepost?channel=1234567890&post=1")]
+    assert menu(-5, 11) == {"Original link": "https://t.me/news/30", "Original deeplink": "tg://resolve?domain=news&post=30",
+                            "Sender link": "https://t.me/c/1234567890/1",
+                            "Sender deeplink": "tg://privatepost?channel=1234567890&post=1"}
     message(42, 12, "user", fwd_from_id=-1234567890, fwd_msg_id=31)
-    assert menu(42, 12) == {"Copy Original Link": "https://t.me/c/1234567890/31",
-                            "Copy Original Deeplink": "tg://privatepost?channel=1234567890&post=31"}
+    assert menu(42, 12) == {"Original link": "https://t.me/c/1234567890/31",
+                            "Original deeplink": "tg://privatepost?channel=1234567890&post=31"}
     message(42, 13, "user", fwd_from_id=43)
-    assert menu(42, 13) == {"Copy Original Link": "tg://openmessage?user_id=43"}
+    assert menu(42, 13) == "tg://openmessage?user_id=43"
     message(42, 14, "user", fwd_date=1700000000)
-    assert menu(42, 14) == {}, "the source is hidden"
+    assert menu(42, 14) is None, "the source is hidden"
     message(-777, 15, "channel", post=True, sender_id=-777)
-    assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15", "Copy ID Deeplink": "tg://privatepost?channel=777&post=15"}
-    change(11, False)
-    assert menu(-777, 15) == {"Copy ID Link": "https://t.me/c/777/15"}, "one switch turns every deeplink off"
-    assert profile_menu() == ["Copy Link", "Copy Public Link", "Copy Phone Link"]
-    assert [i["text"] for i in extera_host._menu_list({"type": "CHAT_ACTION_MENU"})] == ["Copy Link"]
-    change(11, True)
-    assert "Copy ID Deeplink" in menu(-777, 15) and len(profile_menu()) == 6
-    extera_host.set_setting(record.id, "link_app", 1)
-    assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://user?id=42"}
+    assert menu(-777, 15) == {"Message ID link": "https://t.me/c/777/15", "Message ID deeplink": "tg://privatepost?channel=777&post=15"}
+
+    change_setting(record.id, "deeplinks", False)
+    assert menu(-777, 15) == "https://t.me/c/777/15"
+    assert peer(42)[1] == {"Public link": "https://t.me/ada?profile", "ID deeplink": "tg://openmessage?user_id=42",
+                           "Phone link": "https://t.me/+491701234567?profile"}, "a link that only exists as deeplink stays"
+    change_setting(record.id, "deeplinks", True)
+    change_setting(record.id, "link_app", 1)
+    assert menu(-1234567890, 17) == "tg://user?id=42"
+    for key in ("public", "phone"):
+        change_setting(record.id, key, False)
+    assert peer(42) == "tg://user?id=42"
+    change_setting(record.id, "profile", False)
+    assert peer(42) is None, "every kind is switched off"
+    change_setting(record.id, "sender", False)
+    assert menu(-1234567890, 17) is None
 
     def follow(host, **query):
         opened.clear()
@@ -261,7 +278,6 @@ def test_deep_links():
         return handled, list(opened)
     assert follow("user", id="42") == (True, ["tg://resolve?domain=ada&profile"])
     assert follow("openmessage", user_id="42") == (True, ["tg://resolve?domain=ada"])
-    PEERS[44] = {"type": "user", "bare_id": "44", "name": "Phone only", "phone": "4915"}
     assert follow("user", id="44") == (True, ["tg://resolve?phone=4915&profile"])
     assert follow("user", id="43") == (True, []), "nobody to open without a username"
     assert follow("user", id="x") == (False, []) and follow("openmessage", chat_id="5") == (False, [])
@@ -270,19 +286,17 @@ def test_deep_links():
     assert follow("user", id="42", name="x") == (True, ["tg://resolve?domain=ada&profile"]), "other parameters change nothing"
     assert follow("USER", id="42") == (True, ["tg://resolve?domain=ada&profile"])
     assert follow("resolve", domain="ada") == (False, []), "other links stay untouched"
-    extera_host.set_setting(record.id, "open_links", False)
+    change_setting(record.id, "open_links", False)
     assert follow("user", id="42") == (False, [])
-    extera_host.set_setting(record.id, "sender", False)
-    assert menu(-1234567890, 9) == {}
-    assert len(record.instance.create_settings()) == 16
-    change(1, False)
-    assert profile_menu() == ["Copy Public Link", "Copy Public Deeplink", "Copy Phone Link", "Copy Phone Deeplink"], \
-        "the switch of an entry turns off both of its versions"
-    assert [i["text"] for i in extera_host._menu_list({"type": "CHAT_ACTION_MENU"})] == ["Copy Link", "Copy Deeplink"]
+
+    change_setting(record.id, "in_profiles", False)
+    assert not extera_host._menu_list({"type": "PROFILE_ACTION_MENU"}) and extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
+    change_setting(record.id, "in_messages", False)
+    assert menu(-777, 15) is None
     failures = [line for line in logs[first_log:] if "failed" in line]
     assert not failures, "the host only logs what goes wrong in a hook: %s" % failures
+    module.AlertDialogBuilder.show = real_show
     extera_host._deactivate(record)
-
 
 def test_datacenter_tags():
     import tl_runtime

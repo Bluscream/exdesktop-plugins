@@ -1,19 +1,21 @@
 # -*- mode: python -*-
-"""Adds Copy Link entries where Telegram has none, and opens links to people by id, which exDesktop cannot do itself."""
+"""Adds a Copy Link entry where Telegram has none, which lists the links that work, and opens links to people by id, which exDesktop cannot do itself."""
 
+import exd_ui
 from android_utils import copy_to_clipboard
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import get_messages_controller
 from hook_utils import find_class
 from intents import IntentsManager
 from org.telegram.messenger.browser import Browser
+from ui.alert import AlertDialogBuilder
 from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.3.1"
-__description__ = "Adds Copy Link and Copy Deeplink entries where Telegram has none: profiles, chats, message senders, topics, the source of forwards, and message links by id. Also opens links to people by id."
+__version__ = "1.4.0"
+__description__ = "Adds Copy Link to profiles, chats and messages. It lists every link and deeplink that works: by username, id or phone number, and for messages the sender, topic and source of a forward. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
 __category__ = "utilities"
@@ -38,27 +40,30 @@ PATTERNS = {
     "phone_link": ("https://t.me/+%s?profile", "tg://resolve?phone=%s&profile"),
     "private_post": ("https://t.me/c/%d/%d", "tg://privatepost?channel=%d&post=%d"),
     "public_post": ("https://t.me/%s/%d", "tg://resolve?domain=%s&post=%d"),
+    "user": "TL_user",
     "basic_group": "TL_chat",
     "chat_screen": "org.telegram.ui.ChatActivity",
-    "first_action": 0x4C494E4B,  # any number other plugins are unlikely to use
+    "action": 0x4C494E4B,  # any number other plugins are unlikely to use
 }
-# Setting, menu, menu text, name in the settings, explanation
-MENU_LINKS = (
-    ("profile", MenuItemType.PROFILE_ACTION_MENU, "Copy Link", "Link by id in profiles", "Survives username changes."),
-    ("public", MenuItemType.PROFILE_ACTION_MENU, "Copy Public Link", "Link by username in profiles", "Opens in every app."),
-    ("phone", MenuItemType.PROFILE_ACTION_MENU, "Copy Phone Link", "Link by phone number in profiles",
-     "Contains the number, so think before you share it. Only when you can see it."),
-    ("chat", MenuItemType.CHAT_ACTION_MENU, "Copy Link", "Link by id in chats", "In the menu of the open chat, under Plugins."),
+MENU_TEXT = "Copy Link…"
+# Setting, menu, name in the settings, explanation
+MENUS = (
+    ("in_profiles", MenuItemType.PROFILE_ACTION_MENU, "Profiles", "In the More menu."),
+    ("chat", MenuItemType.CHAT_ACTION_MENU, "Chats", "In the menu of the open chat, under Plugins."),
 )
-# Setting, menu text, name in the settings, explanation
+# Setting, name in the list, name in the settings, explanation
+PEER_LINKS = (
+    ("public", "Public", "By username", "Opens in every app."),
+    ("profile", "ID", "By id", "Survives username changes."),
+    ("phone", "Phone", "By phone number", "Contains the number, so think before you share it."),
+)
 MESSAGE_LINKS = (
-    ("original", "Copy Original Link", "Source of forwarded messages", "The original post, or the person it came from."),
-    ("sender", "Copy Sender Link", "Sender of a message", "In groups."),
-    ("topic", "Copy Topic Link", "Topic of a message", "In groups with topics."),
-    ("by_id", "Copy ID Link", "Message link by id",
+    ("original", "Original", "Source of forwarded messages", "The original post, or the person it came from."),
+    ("sender", "Sender", "Sender of a message", "In groups."),
+    ("topic", "Topic", "Topic of a message", "In groups with topics."),
+    ("by_id", "Message ID", "Message link by id",
      "In public groups and channels, where Telegram's own link uses the username. Only opens for members."),
 )
-DEEPLINK_NAME = ("Link", "Deeplink")  # how the menu text of an entry becomes that of its deeplink
 
 
 def forms(kind, *values):
@@ -76,10 +81,11 @@ def channel_post(channel_id, post_id):
 class DeepLinksPlugin(BasePlugin):
     def __init__(self):
         super().__init__()
-        self._menus = []
+        self._menus = {}
 
     def on_plugin_load(self):
-        self._show_menus()
+        for key, *_ in MENUS:
+            self._show_menu(key, self.get_setting(key, True))
         chat = find_class(PATTERNS["chat_screen"])
         self.hook_all_methods(chat, "fillMessageMenu", after=self._fill)
         self.hook_all_methods(chat, "processSelectedOption", before=self._picked)
@@ -102,50 +108,78 @@ class DeepLinksPlugin(BasePlugin):
         BulletinHelper.show_info("exDesktop can only open people it knows, by their username or visible phone number.")
         return True
 
-    # Menus of profiles and chats
+    # The list
 
-    def _show_menus(self, *_):
-        """These menus cannot hide an entry for one person, so the deeplink is there even where it equals the link."""
-        for item in self._menus:
-            self.remove_menu_item(item)
-        find = {"public": self._public, "phone": self._phone}
-        shown = [(index, row) for index, row in enumerate(MENU_LINKS) if self.get_setting(row[0], True)]
-        self._menus = [
-            self.add_menu_item(MenuItemData(
-                menu_type=menu, text=text.replace(*DEEPLINK_NAME) if deep else text, icon="msg_link",
-                on_click=lambda context, find=find.get(key, self._peer), deep=deep: self._copy(find(context), deep),
-                priority=2 * (len(MENU_LINKS) - index) - deep))
-            for index, (key, menu, text, _, _) in shown for deep in range(1 + self.get_setting("deeplinks", True))]
+    def _rows(self, links, find, target):
+        """Name and link of everything that works for this person, chat or message."""
+        rows = []
+        for key, name, _, _ in links:
+            found = find[key](target) if self.get_setting(key, True) else None
+            if found:
+                link, deeplink = found
+                if link != deeplink:
+                    rows.append((name + " link", link))
+                if link == deeplink or self.get_setting("deeplinks", True):
+                    rows.append((name + " deeplink", deeplink))
+        return rows
 
     @staticmethod
-    def _copy(link, deep):
-        if link:
-            copy_to_clipboard(link[deep])
+    def _choose(title, rows):
+        """Copy the only link right away, or let the user pick one."""
+        if len(rows) == 1:
+            copy_to_clipboard(rows[0][1])
+            return
+        dialog = AlertDialogBuilder(None).set_title(title)
+
+        def pick(link):
+            dialog.dismiss()
+            copy_to_clipboard(link)
+
+        ui = exd_ui.md3
+        dialog.set_view(ui.Column(*[ui.Row(name, link, on_click=lambda view, link=link: pick(link)) for name, link in rows]))
+        dialog.show()
+
+    # Menus of profiles and chats
+
+    def _show_menu(self, key, enabled):
+        item = self._menus.pop(key, None)
+        if item:
+            self.remove_menu_item(item)
+        if enabled:
+            menu = next(row[1] for row in MENUS if row[0] == key)
+            self._menus[key] = self.add_menu_item(MenuItemData(
+                menu_type=menu, text=MENU_TEXT, icon="msg_link", on_click=self._copy_peer))
+
+    def _copy_peer(self, context):
+        user = context.get("user")
+        peer = user if user is not None else context.get("chat")
+        rows = [] if peer is None else self._rows(
+            PEER_LINKS, {"public": self._public, "profile": self._by_peer_id, "phone": self._phone}, peer)
+        if rows:
+            name = " ".join(filter(None, (peer.first_name, peer.last_name))) if user is not None else peer.title
+            self._choose("Copy link: %s" % name, rows)
+        else:
+            BulletinHelper.show_info("There is no link to copy. Deep Links' settings decide which kinds are offered.")
 
     def _user_link(self, user_id):
         link = list(PATTERNS["user_links"].values())[self.get_setting("link_app", 0)] % user_id
         return link, link
 
-    def _peer(self, context):
-        user, chat = context.get("user"), context.get("chat")
-        if user is not None:
-            return self._user_link(user.id)
-        if chat is not None:
-            return (forms("group_link", chat.id) if type(chat).__name__ == PATTERNS["basic_group"]
-                    else forms("private_post", chat.id, 1))
+    def _by_peer_id(self, peer):
+        kind = type(peer).__name__
+        if kind == PATTERNS["user"]:
+            return self._user_link(peer.id)
+        return forms("group_link", peer.id) if kind == PATTERNS["basic_group"] else forms("private_post", peer.id, 1)
 
-    def _public(self, context):
-        user, chat = context.get("user"), context.get("chat")
-        username = getattr(user if user is not None else chat, "username", None)
-        if username:
-            return forms("public_profile" if user is not None else "public_link", username)
-        BulletinHelper.show_info("There is no username, so there is no public link.")
+    @staticmethod
+    def _public(peer):
+        username = getattr(peer, "username", None)
+        return forms("public_profile" if type(peer).__name__ == PATTERNS["user"] else "public_link", username) if username else None
 
-    def _phone(self, context):
-        phone = getattr(context.get("user"), "phone", None)
-        if phone:
-            return forms("phone_link", phone.lstrip("+"))
-        BulletinHelper.show_info("You cannot see a phone number here.")
+    @staticmethod
+    def _phone(peer):
+        phone = getattr(peer, "phone", None)
+        return forms("phone_link", phone.lstrip("+")) if phone else None
 
     # Message menu
 
@@ -179,44 +213,34 @@ class DeepLinksPlugin(BasePlugin):
         return forms("private_post", channel_id, message.id) if channel and channel.username else None
 
     def _links(self, message):
-        """Menu text and link of every entry that makes sense for this message, by action number."""
-        find = {"original": self._original, "sender": self._sender, "topic": self._topic, "by_id": self._by_id}
-        deeplinks = self.get_setting("deeplinks", True)
-        links = {}
-        for index, (key, text, _, _) in enumerate(MESSAGE_LINKS):
-            found = find[key](message) if self.get_setting(key, True) else None
-            if found:
-                link, deeplink = found
-                action = PATTERNS["first_action"] + 2 * index
-                links[action] = (text, link)
-                if deeplinks and deeplink != link:
-                    links[action + 1] = (text.replace(*DEEPLINK_NAME), deeplink)
-        return links
+        return self._rows(MESSAGE_LINKS, {
+            "original": self._original, "sender": self._sender, "topic": self._topic, "by_id": self._by_id}, message)
 
     def _fill(self, param):
         message, _, labels, actions = param.args[:4]
-        for action, (text, _) in self._links(message).items():
-            labels.add(text)
-            actions.add(action)
+        if self.get_setting("in_messages", True) and self._links(message):
+            labels.add(MENU_TEXT)
+            actions.add(PATTERNS["action"])
 
     def _picked(self, param):
-        action = int(param.args[0])
-        if 0 <= action - PATTERNS["first_action"] < 2 * len(MESSAGE_LINKS):
-            copy_to_clipboard(self._links(param.thisObject.selectedObject)[action][1])
+        if int(param.args[0]) == PATTERNS["action"]:
+            self._choose("Copy link", self._links(param.thisObject.selectedObject))
 
     def create_settings(self):
         return [
-            Header(text="In the menus of profiles and chats"),
-            *[Switch(key=key, text=name, default=True, subtext=about, on_change=self._show_menus)
-              for key, _, _, name, about in MENU_LINKS],
-            Header(text="In the menu of a message"),
+            Header(text="Show Copy Link in"),
+            *[Switch(key=key, text=name, default=True, subtext=about, on_change=lambda on, key=key: self._show_menu(key, on))
+              for key, _, name, about in MENUS],
+            Switch(key="in_messages", text="Messages", default=True, subtext="Only on messages that have a link."),
+            Header(text="Links to people and chats"),
+            *[Switch(key=key, text=name, default=True, subtext=about) for key, _, name, about in PEER_LINKS],
+            Header(text="Links from messages"),
             *[Switch(key=key, text=name, default=True, subtext=about) for key, _, name, about in MESSAGE_LINKS],
             Header(text="Deeplinks"),
-            Switch(key="deeplinks", text="Also copy every link as a deeplink", default=True, on_change=self._show_menus,
-                   subtext="A second entry below each one copies the tg:// link, which opens the app without a browser. "
-                           "In the menu of a message only where it differs from the link."),
-            Header(text="Links to people"),
-            Selector(key="link_app", text="Links by id open in", default=0, items=list(PATTERNS["user_links"])),
+            Switch(key="deeplinks", text="Offer every link as a deeplink too", default=True,
+                   subtext="A tg:// link opens the app without a browser."),
+            Header(text="Links to people by id"),
+            Selector(key="link_app", text="Open in", default=0, items=list(PATTERNS["user_links"])),
             Switch(key="open_links", text="Open such links in exDesktop", default=True,
                    subtext="Works for people with a username or a visible phone number."),
             Divider(text="No link by id opens in every app, and the app must have seen that person before."),
