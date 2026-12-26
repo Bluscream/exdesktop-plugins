@@ -1,4 +1,4 @@
-"""Adds Copy Link and Copy Profile to the profile menu, and datacenter tags to people in chats."""
+"""Adds Copy Link, Copy Profile and Set Label to the profile menu, and tags to people in chats."""
 
 import json
 import os
@@ -11,12 +11,13 @@ from android_utils import copy_to_clipboard, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
 from client_utils import get_messages_controller, send_request
 from org.telegram.tgnet import TLRPC
+from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.2.0"
-__description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Shows the datacenter of people next to their name in groups."
+__version__ = "1.3.0"
+__description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
 __category__ = "utilities"
@@ -39,6 +40,12 @@ PATTERNS = {
 CHANNEL_ID_BASE = 10 ** 12
 # Place and color of each datacenter
 DATACENTERS = {1: ("MIA", "#E17076"), 2: ("AMS", "#7BC862"), 3: ("MIA", "#E5A64E"), 4: ("AMS", "#65AADD"), 5: ("SIN", "#A695E7")}
+# Setting, label, color, on by default. Premium is off because Telegram already shows a star.
+FLAG_TAGS = (("scam", "scam", "#E05A5A", True), ("fake", "fake", "#E05A5A", True), ("deleted", "deleted", None, True),
+             ("bot", "bot", None, True), ("contact", "contact", None, True), ("premium", "premium", None, False))
+LABEL_COLORS = (("Red", "#E05A5A"), ("Orange", "#E5A64E"), ("Green", "#7BC862"), ("Blue", "#65AADD"),
+                ("Purple", "#A695E7"), ("Gray", "#8A939B"))
+MAX_LABEL = 32
 LOOKUP_DELAY = 1.5
 MAX_LOOKUPS = 100
 MAX_REMEMBERED = 50000
@@ -211,23 +218,25 @@ class UserUtilsPlugin(BasePlugin):
         self._tags = None
 
     def on_plugin_load(self):
-        self._apply_tags(self.get_setting("dc_tags", True))
-        for text, icon, action in (("Copy Link", "msg_link", self._copy_link), ("Copy Profile", "msg_copy", self._copy_profile)):
+        self._apply_datacenters(self.get_setting("dc_tags", True))
+        self._tags = exd_ui.part(PATTERNS["tag_part"], self._tag)
+        for text, icon, action in (("Copy Link", "msg_link", self._copy_link), ("Copy Profile", "msg_copy", self._copy_profile),
+                                   ("Set Label…", "msg_edit", self._edit_label)):
             self.add_menu_item(MenuItemData(
                 menu_type=MenuItemType.PROFILE_ACTION_MENU, text=text, icon=icon, on_click=action))
 
     def on_plugin_unload(self):
-        self._apply_tags(False)
+        self._tags = None
+        self._apply_datacenters(False)
 
-    def _apply_tags(self, enabled):
-        if enabled and self._tags is None:
+    def _apply_datacenters(self, enabled):
+        if enabled and self._datacenters is None:
             path = os.path.join(file_utils.get_plugin_dir(__id__), "datacenters.json")
             self._datacenters = Datacenters(path, self.log, lambda: run_on_ui_thread(self._refresh_tags))
-            self._tags = exd_ui.part(PATTERNS["tag_part"], self._tag)
-        elif not enabled and self._tags is not None:
+        elif not enabled and self._datacenters is not None:
             self._datacenters.stop()
-            self._tags.cancel()
-            self._tags = None
+            self._datacenters = None
+        self._refresh_tags()
 
     def _refresh_tags(self, *_):
         if self._tags is not None:
@@ -237,15 +246,51 @@ class UserUtilsPlugin(BasePlugin):
         """Called by the client while it lays out a message, and cached until the next refresh."""
         if part.user_id <= 0:
             return
-        dc = self._datacenters.get(part.user_id, part.dialog_id, part.message_id)
-        if dc is None:
-            return
-        text = tag_text(dc, self.get_setting("dc_style", 0))
-        if part.text:
-            part.text = "%s · %s" % (part.text, text)
-        else:
-            part.text, part.color = text, DATACENTERS[dc][1]
+        tags, colors = [part.text] if part.text else [], []
+        label = self.get_setting("labels", {}).get(str(part.user_id))
+        if label:
+            tags.append(label["text"])
+            colors.append(label["color"])
+        user = get_messages_controller().getUser(part.user_id)
+        for key, text, color, default in FLAG_TAGS:
+            if getattr(user, key, False) and self.get_setting("tag_" + key, default):
+                tags.append(text)
+                colors.append(color)
+        dc = self._datacenters and self._datacenters.get(part.user_id, part.dialog_id, part.message_id)
+        if dc:
+            tags.append(tag_text(dc, self.get_setting("dc_style", 0)))
+            if not part.text:
+                colors.append(DATACENTERS[dc][1])
+        part.text = " · ".join(tags)
+        part.color = next(filter(None, colors), None)
 
+    def _edit_label(self, context):
+        user = context.get("user")
+        if user is None:
+            BulletinHelper.show_info("Labels only work for people.")
+            return
+        ui = exd_ui.md3
+        label = self.get_setting("labels", {}).get(str(user.id), {"text": "", "color": LABEL_COLORS[0][1]})
+        values = [value for _, value in LABEL_COLORS]
+        field = ui.Field(label["text"], hint="Label, for example scammer", lines=1, max_length=MAX_LABEL)
+        chips = ui.Chips([name for name, _ in LABEL_COLORS], selected=values.index(label["color"]))
+
+        def save(text):
+            self._set_label(user.id, text.strip(), values[chips.selected])
+            sheet.dismiss()
+
+        buttons = [ui.Button("Save", lambda view: save(field.text))]
+        if label["text"]:
+            buttons.insert(0, ui.Button("Remove", lambda view: save(""), look="danger"))
+        sheet = ui.show("Label for %s" % (user.first_name or user.id), field, chips, ui.Buttons(*buttons))
+
+    def _set_label(self, user_id, text, color):
+        labels = dict(self.get_setting("labels", {}))
+        labels.pop(str(user_id), None)
+        if text:
+            labels[str(user_id)] = {"text": text, "color": color}
+        self.set_setting("labels", labels)
+        self._refresh_tags()
     def _copy_link(self, context):
         user, chat = context.get("user"), context.get("chat")
         if user is not None or chat is not None:
@@ -262,8 +307,12 @@ class UserUtilsPlugin(BasePlugin):
 
     def create_settings(self):
         return [
+            Header(text="Tags next to names in groups"),
+            *[Switch(key="tag_" + key, text=text.capitalize(), default=default, on_change=self._refresh_tags)
+              for key, text, _, default in FLAG_TAGS],
+            Divider(text="Your own labels come from Set Label… in the profile menu. Only you see any of these tags."),
             Header(text="Datacenter tags"),
-            Switch(key="dc_tags", text="Add Datacenter tags to users", default=True, on_change=self._apply_tags,
+            Switch(key="dc_tags", text="Add Datacenter tags to users", default=True, on_change=self._apply_datacenters,
                    subtext="Shown next to names in groups. Needs a visible profile photo."),
             Selector(key="dc_style", text="Tag text", default=0, items=["DC4 AMS", "DC4", "AMS"], on_change=self._refresh_tags),
             Header(text="Links"),

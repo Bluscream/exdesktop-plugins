@@ -155,7 +155,7 @@ def test_user_utils():
     assert "(client): `1234567890`" in copied[-1] and "(bot): `-1001234567890`" in copied[-1] and "Members: 12" in copied[-1]
     click("PROFILE_ACTION_MENU", -5, "Copy Profile")
     assert "(bot): `-5`" in copied[-1]
-    assert len(record.instance.create_settings()) == 8
+    assert len(record.instance.create_settings()) == 16
     extera_host._deactivate(record)
 
 def test_datacenter_tags():
@@ -200,14 +200,66 @@ def test_datacenter_tags():
     assert tag(50)["text"] == "DC4"
     extera_host.set_setting(record.id, "dc_style", 0)
     with extera_host._plugin_context(record.id):
-        plugin._apply_tags(False)
-    assert commands[-1]["op"] == "cancel" and tag(50) == {}
+        plugin._apply_datacenters(False)
+    assert commands[-1]["op"] == "update" and tag(50) == {}
+    extera_host.set_setting(record.id, "dc_tags", True)
     extera_host._deactivate(record)
     record = install("user_utils")
     assert record.instance._datacenters.known == {50: 4, 51: 5}, "remembered after a restart"
     extera_host._deactivate(record)
     time.sleep(2)
     assert not [t for t in threading.enumerate() if t.name == "user-utils"]
+
+
+def test_labels_and_account_tags():
+    extera_host.set_setting("user_utils", "dc_tags", False)
+    commands = []
+    extera.ui_command = lambda raw: commands.append(json.loads(raw)) or "{}"
+    PEERS[60] = {"type": "user", "bare_id": "60", "name": "Eve", "bot": True, "contact": True, "premium": True}
+    PEERS[61] = {"type": "user", "bare_id": "61", "name": "Mallory", "scam": True}
+    record = install("user_utils")
+    module, plugin = sys.modules[record.id], record.instance
+    token = next(c["token"] for c in commands if c["op"] == "part")
+
+    def tag(user, text=""):
+        return extera_host._event({"type": "widget_part", "token": token, "part": "message.tag", "text": text,
+                                   "dialog_id": -1234567890, "message_id": 7, "user_id": user})
+    assert tag(60) == {"text": "bot · contact"}, tag(60)
+    assert tag(61, "admin") == {"text": "admin · scam", "color": "#E05A5A"}, tag(61, "admin")
+    extera_host.set_setting(record.id, "tag_premium", True)
+    extera_host.set_setting(record.id, "tag_bot", False)
+    assert tag(60)["text"] == "contact · premium"
+
+    sheets = []
+    ui = module.exd_ui.md3
+    real_show = ui.show
+
+    def show(title, *items):
+        sheets.append((title, items, real_show(title, *items)))
+        return sheets[-1][2]
+    ui.show = show
+    click("PROFILE_ACTION_MENU", 60, "Set Label…")
+    title, (field, chips, buttons), sheet = sheets[-1]
+    assert title == "Label for Eve" and len(buttons.children if hasattr(buttons, "children") else [1]) == 1
+    field.text = "  scammer "
+    chips._picked(4)
+    with extera_host._plugin_context(record.id):
+        [save] = [buttons.getChildAt(i) for i in range(buttons.getChildCount())]
+        save._click(save)
+    assert commands[-1]["op"] == "update", "the tags refresh right away"
+    assert tag(60) == {"text": "scammer · contact · premium", "color": "#A695E7"}, tag(60)
+    click("PROFILE_ACTION_MENU", 60, "Set Label…")
+    title, (field, chips, buttons), sheet = sheets[-1]
+    assert field.text == "scammer" and chips.selected == 4 and buttons.getChildCount() == 2
+    with extera_host._plugin_context(record.id):
+        remove = buttons.getChildAt(0)
+        remove._click(remove)
+    assert tag(60) == {"text": "contact · premium"}
+    count = len(sheets)
+    click("PROFILE_ACTION_MENU", -5, "Set Label…")
+    assert len(sheets) == count, "groups have no label"
+    ui.show = real_show
+    extera_host._deactivate(record)
 
 
 def test_updater():
