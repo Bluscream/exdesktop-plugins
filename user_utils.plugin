@@ -1,0 +1,110 @@
+"""Adds Copy Link and Copy Profile to the profile menu."""
+
+import re
+
+from android_utils import copy_to_clipboard
+from base_plugin import BasePlugin, MenuItemData, MenuItemType
+from client_utils import get_messages_controller
+from ui.settings import Divider, Header, Selector, Switch
+
+__id__ = "user_utils"
+__name__ = "User Utils"
+__version__ = "1.1.0"
+__description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu."
+__author__ = "Bluscream"
+__icon__ = "exteraPlugins/1"
+__category__ = "utilities"
+__desktop__ = True
+__desktop_os__ = "windows"
+__desktop_min_version__ = "7.5.4.1"
+__requirements__ = []
+__permissions__ = ["ui", "messages.read"]
+
+PATTERNS = {
+    "user_links": ("tg://user?id=%d", "tg://chat?id=%d"),
+    "channel_link": "https://t.me/c/%d/1",
+    "group_link": "tg://chat?id=-%d",
+    "public_link": "https://t.me/%s",
+    "basic_group": "TL_chat",
+    "markdown": re.compile(r"([\\`*_~|\[\]])"),
+}
+CHANNEL_ID_BASE = 10 ** 12
+FLAGS = (("bot", "Bot"), ("premium", "Premium"), ("verified", "Verified"), ("support", "Support"),
+         ("scam", "Scam"), ("fake", "Fake"), ("deleted", "Deleted"))
+
+
+def is_basic_group(chat):
+    return type(chat).__name__ == PATTERNS["basic_group"]
+
+
+def link_for(user, chat, style):
+    if user is not None:
+        return PATTERNS["user_links"][style] % user.id
+    return PATTERNS["group_link" if is_basic_group(chat) else "channel_link"] % chat.id
+
+
+def bot_id(user, chat):
+    """The id bots see: the same for people, negative for groups, and with a -100 prefix for channels."""
+    if user is not None:
+        return user.id
+    return -chat.id if is_basic_group(chat) else -(CHANNEL_ID_BASE + chat.id)
+
+
+def escape(text):
+    return PATTERNS["markdown"].sub(r"\\\1", text)
+
+
+def profile_markdown(user, chat, about, style, phone):
+    """One line per known detail. The bio comes last because it can have several lines."""
+    peer = user if user is not None else chat
+    name = " ".join(part for part in (user.first_name, user.last_name) if part) if user is not None else chat.title
+    username = getattr(peer, "username", None)
+    flags = [label for key, label in FLAGS if getattr(peer, key, False)]
+    members = 0 if user is not None else chat.participants_count
+    rows = [
+        ("Name", escape(name or "")),
+        ("Username", "@" + username if username else ""),
+        ("Profile ID (client)", "`%d`" % peer.id),
+        ("Profile ID (bot)", "`%d`" % bot_id(user, chat)),
+        ("Profile Link", link_for(user, chat, style)),
+        ("Public Link", PATTERNS["public_link"] % username if username else ""),
+        ("Phone", "`+%s`" % user.phone.lstrip("+") if phone and user is not None and user.phone else ""),
+        ("Members", str(members) if members else ""),
+        ("Flags", ", ".join(flags)),
+    ]
+    lines = ["%s: %s" % row for row in rows if row[1]]
+    if about:
+        lines += ["Bio:"] + ["> " + escape(line) for line in about.splitlines()]
+    return "\n".join(lines)
+
+
+class UserUtilsPlugin(BasePlugin):
+    def on_plugin_load(self):
+        for text, icon, action in (("Copy Link", "msg_link", self._copy_link), ("Copy Profile", "msg_copy", self._copy_profile)):
+            self.add_menu_item(MenuItemData(
+                menu_type=MenuItemType.PROFILE_ACTION_MENU, text=text, icon=icon, on_click=action))
+
+    def _copy_link(self, context):
+        user, chat = context.get("user"), context.get("chat")
+        if user is not None or chat is not None:
+            copy_to_clipboard(link_for(user, chat, self.get_setting("user_link", 0)))
+
+    def _copy_profile(self, context):
+        user, chat = context.get("user"), context.get("chat")
+        if user is None and chat is None:
+            return
+        controller = get_messages_controller()
+        full = controller.getUserFull(user.id) if user is not None else controller.getChatFull(chat.id)
+        copy_to_clipboard(profile_markdown(user, chat, full and full.about, self.get_setting("user_link", 0),
+                                           self.get_setting("phone", False)))
+
+    def create_settings(self):
+        return [
+            Header(text="Links"),
+            Selector(key="user_link", text="Link to people", default=0, items=["Telegram on phones", "exDesktop"]),
+            Divider(text="Telegram on phones: tg://user?id=…, which exDesktop itself cannot open. "
+                         "exDesktop: tg://chat?id=…, which only exDesktop opens. "
+                         "Either way, the app must have seen that person before."),
+            Header(text="Copy Profile"),
+            Switch(key="phone", text="Include the phone number", default=False, subtext="Only when you can see it."),
+        ]

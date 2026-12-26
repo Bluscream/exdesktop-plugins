@@ -19,9 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, sys.argv[1])
 sys.path.append(sys.argv[2])
 
-PEERS = {42: {"type": "user", "bare_id": "42", "name": "Ada", "username": "ada"},
+PEERS = {42: {"type": "user", "bare_id": "42", "name": "Ada L_ove", "username": "ada",
+              "phone": "491701234567", "about": "Math\n*Engines*", "premium": True},
          -5: {"type": "chat", "bare_id": "5", "name": "Small"},
-         -1234567890: {"type": "channel", "bare_id": "1234567890", "name": "Big", "megagroup": True}}
+         -1234567890: {"type": "channel", "bare_id": "1234567890", "name": "Big", "megagroup": True, "members": 12}}
 copied, opened, alerts = [], [], []
 extera = types.ModuleType("_extera")
 extera.peer_info = lambda ident: json.dumps(PEERS.get(ident, {}))
@@ -50,8 +51,8 @@ def install(name):
     return record
 
 
-def click(kind, dialog):
-    [item] = extera_host._menu_list({"type": kind, "dialog_id": dialog})
+def click(kind, dialog, text=None):
+    [item] = [i for i in extera_host._menu_list({"type": kind, "dialog_id": dialog}) if text in (None, i["text"])]
     extera_host._menu_click({"id": item["id"], "context": {"dialog_id": dialog}})
     return item
 
@@ -118,16 +119,30 @@ def wait_for(condition):
     return condition()
 
 
-def test_copy_link():
-    record = install("copy_id_link")
-    assert click("PROFILE_ACTION_MENU", 42)["text"] == "Copy Link"
-    click("PROFILE_ACTION_MENU", -1234567890)
-    click("PROFILE_ACTION_MENU", -5)
+def test_user_utils():
+    record = install("user_utils")
+    for dialog in (42, -1234567890, -5):
+        click("PROFILE_ACTION_MENU", dialog, "Copy Link")
     extera_host.set_setting(record.id, "user_link", 1)
-    click("PROFILE_ACTION_MENU", 42)
+    click("PROFILE_ACTION_MENU", 42, "Copy Link")
     assert copied == ["tg://user?id=42", "https://t.me/c/1234567890/1", "tg://chat?id=-5", "tg://chat?id=42"], copied
+    extera_host.set_setting(record.id, "user_link", 0)
+    click("PROFILE_ACTION_MENU", 42, "Copy Profile")
+    print(copied[-1])
+    assert copied[-1] == "\n".join((
+        "Name: Ada L\\_ove", "Username: @ada", "Profile ID (client): `42`", "Profile ID (bot): `42`",
+        "Profile Link: tg://user?id=42", "Public Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
+        "> \\*Engines\\*"))
+    extera_host.set_setting(record.id, "phone", True)
+    click("PROFILE_ACTION_MENU", 42, "Copy Profile")
+    assert "Phone: `+491701234567`" in copied[-1]
+    click("PROFILE_ACTION_MENU", -1234567890, "Copy Profile")
+    print(copied[-1])
+    assert "(client): `1234567890`" in copied[-1] and "(bot): `-1001234567890`" in copied[-1] and "Members: 12" in copied[-1]
+    click("PROFILE_ACTION_MENU", -5, "Copy Profile")
+    assert "(bot): `-5`" in copied[-1]
+    assert len(record.instance.create_settings()) == 5
     extera_host._deactivate(record)
-
 
 def test_updater():
     record = install("exd_updater")
