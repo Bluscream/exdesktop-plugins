@@ -20,7 +20,7 @@ from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "telegram_status"
 __name__ = "Telegram Status"
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -88,6 +88,15 @@ class Report:
     def state(self, dc):
         return STATES.get(self.centers[dc]["dc_status"], DOWN)
 
+    def nearest(self):
+        """Datacenters from near to far, judged by ping. Those in one city stay together, so a few ms never reorder them."""
+        pings = {dc: self.own.get(dc) or (row["ping"] if self.state(dc) != DOWN else None) for dc, row in self.centers.items()}
+        cities = {}
+        for dc, ping in pings.items():
+            city = DATACENTERS[dc][0]
+            cities[city] = min(cities.get(city, float("inf")), ping or float("inf"))
+        return sorted(self.centers, key=lambda dc: (cities[DATACENTERS[dc][0]], dc))
+
     def summary(self):
         counts = [(name, sum(self.state(dc)[1] == name for dc in self.centers)) for name in (DOWN[1], STATES[2][1])]
         return ", ".join("%d %s" % (count, name.lower()) for name, count in counts if count) or "All datacenters are online"
@@ -98,7 +107,7 @@ class Report:
 
     def text(self, with_own, now):
         lines = ["Telegram status: " + self.summary()]
-        for dc in sorted(self.centers):
+        for dc in self.nearest():
             icon, name = self.state(dc)
             parts = [name] + ([] if name == DOWN[1] else [squared(self.centers[dc]["ping"])])
             if with_own and self.own.get(dc) is not None:
@@ -195,7 +204,7 @@ class TelegramStatusPlugin(BasePlugin):
     def _open(self, context):
         ui = exd_ui.md3
         summary = ui.Row("Loading…", icon="msg_stats")
-        rows = {dc: CenterView("DC%d · %s" % (dc, place)) for dc, (place, _) in DATACENTERS.items()}
+        rows = [CenterView("DC%d · %s" % (dc, place)) for dc, (place, _) in DATACENTERS.items()]
         connection = ui.Row("Your connection", icon="msg_link", value="…")
         shown = []
 
@@ -210,11 +219,10 @@ class TelegramStatusPlugin(BasePlugin):
             stale = now - report.checked > STALE_SECONDS
             summary.set(title=report.summary(), subtitle="Checked %s ago by OctoGram%s" % (
                 ago(report.checked, now), ", so this may be outdated" if stale else ""))
-            for dc, row in rows.items():
-                if dc in report.centers:
-                    icon, name = report.state(dc)
-                    row.show("%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]), " · ".join([name] + report.history(dc, now)),
-                             report.own.get(dc), None if name == DOWN[1] else report.centers[dc]["ping"])
+            for dc, row in zip(report.nearest(), rows):
+                icon, name = report.state(dc)
+                row.show("%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]), " · ".join([name] + report.history(dc, now)),
+                         report.own.get(dc), None if name == DOWN[1] else report.centers[dc]["ping"])
 
         def refresh(view=None):
             summary.set(title="Loading…", subtitle="")
@@ -224,7 +232,7 @@ class TelegramStatusPlugin(BasePlugin):
             if shown:
                 copy_to_clipboard(shown[0].text(self.get_setting("share_own", False), time.time()))
 
-        ui.show("Telegram Status", summary, ui.Header("Datacenters"), ui.Card(*rows.values()), ui.Header("This computer"), connection,
+        ui.show("Telegram Status", summary, ui.Header("Datacenters"), ui.Card(*rows), ui.Header("This computer"), connection,
                 ui.Buttons(ui.Button("Copy", copy, look="tonal"), ui.Button("Refresh", refresh)))
         refresh()
 

@@ -77,9 +77,9 @@ def test_command():
     print(text)
     assert (peer, entities, reply) == (-5, "[]", 77), (peer, entities, reply)
     assert text.splitlines() == [
-        "Telegram status: 1 down, 1 slow", "🟡 DC1 Miami: Slow, 🟧 131 ms, last outage 3 d ago",
-        "🟢 DC2 Amsterdam: Online, 🟩 38 ms, last lag 2 h ago", "🟢 DC3 Miami: Online, 🟧 137 ms",
-        "🔴 DC4 Amsterdam: Down, last outage 1 min ago", "🟢 DC5 Singapore: Online, 🟥 176 ms", "Checked 2 min ago by OctoGram"]
+        "Telegram status: 1 down, 1 slow", "🟢 DC2 Amsterdam: Online, 🟩 38 ms, last lag 2 h ago",
+        "🔴 DC4 Amsterdam: Down, last outage 1 min ago", "🟡 DC1 Miami: Slow, 🟧 131 ms, last outage 3 d ago",
+        "🟢 DC3 Miami: Online, 🟧 137 ms", "🟢 DC5 Singapore: Online, 🟥 176 ms", "Checked 2 min ago by OctoGram"]
     extera_host.set_setting(record.id, "share_own", True)
     extera_host.set_setting(record.id, "commands", "/status")
     assert send(".status") == "default" and send("/status", 9) == "cancel"
@@ -113,16 +113,24 @@ def test_window():
 
     def pings(row):
         return [(view.getText(), view._props["color"]) for view in (row.own, row.octogram)]
-    assert pings(rows[0]) == [("you: 116 ms", orange), ("OctoGram: 131 ms", orange)], pings(rows[0])
-    assert pings(rows[1]) == [("you: 14 ms", green), ("OctoGram: 38 ms", green)]
-    assert pings(rows[3]) == [("you: no answer", red), ("OctoGram: no answer", red)]
+    assert pings(rows[2]) == [("you: 116 ms", orange), ("OctoGram: 131 ms", orange)], pings(rows[2])
+    assert pings(rows[0]) == [("you: 14 ms", green), ("OctoGram: 38 ms", green)]
+    assert pings(rows[1]) == [("you: no answer", red), ("OctoGram: no answer", red)]
     assert pings(rows[4]) == [("you: 163 ms", red), ("OctoGram: 176 ms", red)]
-    assert rows[0].details.getText() == "Slow · last outage 3 d ago · last lag 1 min ago"
+    assert rows[2].details.getText() == "Slow · last outage 3 d ago · last lag 1 min ago"
     copy = buttons.getChildAt(0)
     with extera_host._plugin_context(record.id):
         copy._click(copy)
     assert copied[-1].startswith("Telegram status: 1 down")
     assert len(record.instance.create_settings()) == 4
+
+
+def test_order():
+    def order(own):
+        return module.Report(DATA, own).nearest()
+    assert order({}) == [2, 4, 1, 3, 5]
+    assert order({1: 116, 2: 16, 3: 111, 4: 15, 5: 166}) == [2, 4, 1, 3, 5], "a faster DC4 does not swap places"
+    assert order({1: 200, 2: 180, 3: 201, 4: 181, 5: 20}) == [5, 2, 4, 1, 3]
 
 
 def test_live():
