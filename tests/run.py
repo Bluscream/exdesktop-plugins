@@ -180,8 +180,8 @@ def test_datacenter_tags():
         assert tl_runtime.serialize(request)
         ids = [person.user_id for person in request.id]
         asked.append((type(request.id[0]).__name__, ids))
-        callback([tl.TL_user(id=i, photo=tl.TL_userProfilePhoto(photo_id=1, dc_id=photos[i]) if i in photos else None)
-                  for i in ids], None)
+        callback(tl_runtime.Vector([tl.TL_user(id=i, photo=tl.TL_userProfilePhoto(photo_id=1, dc_id=photos[i]) if i in photos else None)
+                  for i in ids]), None)
     module.send_request = send
     token = next(c["token"] for c in commands if c["op"] == "part" and c["part"] == "message.tag")
 

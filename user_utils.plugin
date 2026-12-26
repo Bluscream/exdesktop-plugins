@@ -195,7 +195,7 @@ class Datacenters:
             return []
         response, error = answer
         if error is None:
-            return response
+            return response.objects
         text = str(getattr(error, "text", ""))
         self.log("Telegram did not answer a datacenter lookup: %s" % text)
         if text.startswith(PATTERNS["flood_wait"]):
