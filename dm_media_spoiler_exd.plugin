@@ -1,0 +1,159 @@
+"""Reminds you to turn on Streamer Mode when a stream or recording starts.
+
+exDesktop lets a plugin toggle Streamer Mode but not read whether it is on, so toggling it
+automatically could turn protection off. The plugin asks instead and never claims you are protected.
+"""
+
+import base64
+import hashlib
+import json
+import sys
+import threading
+
+import requests
+import websocket
+
+from android_utils import run_on_ui_thread
+from base_plugin import BasePlugin
+from org.telegram.messenger.browser import Browser
+from ui.alert import AlertDialogBuilder
+from ui.settings import Divider, Header, Input, Switch
+
+__id__ = "dm_media_spoiler_exd"
+__name__ = "DM Media Spoiler"
+__version__ = "1.1.0"
+__description__ = "Reminds you to turn on Streamer Mode when OBS or a screencast starts. It does not hide anything by itself."
+__author__ = "Bluscream"
+__icon__ = "exteraPlugins/1"
+__category__ = "privacy"
+__desktop__ = True
+__ported_from__ = "dmMediaSpoiler 1.0.0"
+__desktop_os__ = "windows"
+__desktop_min_version__ = "7.5.4.1"
+__requirements__ = ["websocket-client"]
+__permissions__ = ["network", "ui", "intents"]
+
+STREAMER_LINK = "tg://exd_toggle?mode=streamer"
+OBS_ADDRESS = "ws://127.0.0.1:4455"
+PIPEWIRE_ADDRESS = "http://127.0.0.1:28282/status"
+POLL_SECONDS = 2
+RETRY_SECONDS = 10
+
+
+def obs_answer(password, salt, challenge):
+    """The login obs-websocket 5 asks for."""
+    secret = base64.b64encode(hashlib.sha256((password + salt).encode()).digest()).decode()
+    return base64.b64encode(hashlib.sha256((secret + challenge).encode()).digest()).decode()
+
+
+class Obs:
+    """One logged in connection to OBS."""
+
+    def __init__(self, address, password):
+        self.socket = websocket.create_connection(address, timeout=5)
+        try:
+            hello = json.loads(self.socket.recv())["d"]
+            login = {"rpcVersion": 1, "eventSubscriptions": 0}
+            if "authentication" in hello:
+                login["authentication"] = obs_answer(password, **hello["authentication"])
+            self.socket.send(json.dumps({"op": 1, "d": login}))
+            json.loads(self.socket.recv())
+        except Exception:
+            self.close()
+            raise
+
+    def active(self, request):
+        self.socket.send(json.dumps({"op": 6, "d": {"requestType": request, "requestId": request}}))
+        return bool((json.loads(self.socket.recv())["d"].get("responseData") or {}).get("outputActive"))
+
+    def close(self):
+        self.socket.close()
+
+
+class DmMediaSpoilerPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._stop = threading.Event()
+        self._active = {"obs": False, "pipewire": False}
+        self._note = ""
+
+    def on_plugin_load(self):
+        for target in (self._watch_obs, self._watch_pipewire):
+            threading.Thread(target=target, name="dm-media-spoiler", daemon=True).start()
+
+    def on_plugin_unload(self):
+        self._stop.set()
+
+    def _watch_obs(self):
+        while not self._stop.is_set():
+            if self.get_setting("detect_obs", True):
+                try:
+                    self._follow_obs()
+                except websocket.WebSocketConnectionClosedException:
+                    # OBS hangs up when the login is wrong, and also when it is closed.
+                    self._obs_note("OBS closed the connection. If OBS is running, check the password.")
+                except (websocket.WebSocketException, OSError, ValueError, KeyError) as e:
+                    self._obs_note("OBS cannot be reached (%s)." % type(e).__name__)
+            else:
+                self._obs_note("")
+            self._update("obs", False)
+            self._stop.wait(RETRY_SECONDS)
+
+    def _obs_note(self, text):
+        if text != self._note:
+            self._note = text
+            if text:
+                self.log(text)
+
+    def _follow_obs(self):
+        obs = Obs(self.get_setting("obs_url", OBS_ADDRESS), self.get_setting("obs_password", "") or "")
+        try:
+            self._obs_note("Connected to OBS.")
+            while self.get_setting("detect_obs", True) and not self._stop.is_set():
+                self._update("obs", obs.active("GetStreamStatus") or (
+                    self.get_setting("obs_include_recording", False) and obs.active("GetRecordStatus")))
+                self._stop.wait(POLL_SECONDS)
+        finally:
+            obs.close()
+
+    def _watch_pipewire(self):
+        while not self._stop.is_set():
+            streaming = False
+            if self.get_setting("detect_pipewire", sys.platform.startswith("linux")):
+                try:
+                    url = self.get_setting("pipewire_url", PIPEWIRE_ADDRESS)
+                    streaming = bool(requests.get(url, timeout=2).json().get("streaming"))
+                except (requests.RequestException, OSError, ValueError):
+                    self._stop.wait(RETRY_SECONDS)
+            self._update("pipewire", streaming)
+            self._stop.wait(POLL_SECONDS)
+
+    def _update(self, source, active):
+        started = active and not any(self._active.values())
+        self._active[source] = active
+        if started and not self._stop.is_set():
+            run_on_ui_thread(self._remind)
+
+    def _remind(self):
+        dialog = AlertDialogBuilder(None)
+        dialog.set_title("You are live")
+        dialog.set_message("Your chats are visible unless Streamer Mode is on. "
+                           "Only toggle it if it is off, because the button switches it either way.")
+        dialog.set_positive_button("Toggle Streamer Mode", lambda *_: Browser.openUrl(None, STREAMER_LINK))
+        dialog.set_negative_button("Close", None)
+        dialog.show()
+
+    def create_settings(self):
+        return [
+            Header(text="OBS"),
+            Switch(key="detect_obs", text="Watch OBS", default=True,
+                   subtext="Needs the WebSocket server in OBS under Tools, WebSocket Server Settings."),
+            Input(key="obs_url", text="OBS address", default=OBS_ADDRESS),
+            Input(key="obs_password", text="OBS password", default=""),
+            Switch(key="obs_include_recording", text="Include recordings", default=False),
+            Divider(text=self._note or None),
+            Header(text="Screencasts on Linux"),
+            Switch(key="detect_pipewire", text="Watch PipeWire", default=sys.platform.startswith("linux"),
+                   subtext="Needs the local helper on port 28282."),
+            Input(key="pipewire_url", text="Helper address", default=PIPEWIRE_ADDRESS),
+        ]

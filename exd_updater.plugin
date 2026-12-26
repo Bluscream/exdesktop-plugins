@@ -1,0 +1,26 @@
+"""Opens exDesktop's own update window from the main menu."""
+
+from base_plugin import BasePlugin, MenuItemData, MenuItemType
+from org.telegram.messenger.browser import Browser
+
+__id__ = "exd_updater"
+__name__ = "exDesktop Updater"
+__version__ = "2.0.0"
+__description__ = "Adds an update check to the main menu. It opens exDesktop's own update window."
+__author__ = "Bluscream"
+__icon__ = "exteraPlugins/1"
+__category__ = "system"
+__desktop__ = True
+__desktop_os__ = "windows"
+__desktop_min_version__ = "7.5.4.1"
+__requirements__ = []
+__permissions__ = ["ui", "intents"]
+
+UPDATE_LINK = "tg://exd_update"
+
+
+class ExdUpdaterPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.add_menu_item(MenuItemData(
+            menu_type=MenuItemType.DRAWER_MENU, text="Check for exDesktop Updates", icon="msg_download",
+            on_click=lambda context: Browser.openUrl(None, UPDATE_LINK)))

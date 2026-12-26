@@ -1,0 +1,190 @@
+"""Installs the plugins into exDesktop's real plugin host with a fake client and a fake OBS.
+
+Usage: <exDesktop>/python/python.exe -B tests/run.py <exDesktop>/python/extera <folder with websocket-client>
+"""
+
+import base64
+import hashlib
+import json
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, sys.argv[1])
+sys.path.append(sys.argv[2])
+
+PEERS = {42: {"type": "user", "bare_id": "42", "name": "Ada", "username": "ada"},
+         -5: {"type": "chat", "bare_id": "5", "name": "Small"},
+         -1234567890: {"type": "channel", "bare_id": "1234567890", "name": "Big", "megagroup": True}}
+copied, opened, alerts = [], [], []
+extera = types.ModuleType("_extera")
+extera.peer_info = lambda ident: json.dumps(PEERS.get(ident, {}))
+extera.copy = copied.append
+extera.open_url = opened.append
+extera.show_alert = lambda *args: alerts.append(args)
+extera.run_on_main = lambda callback, *args: callback()
+extera.__getattr__ = lambda name: (lambda *args: None)
+sys.modules["_extera"] = extera
+
+import extera_host  # noqa: E402
+import plugin_guard  # noqa: E402
+
+host_dir = Path(tempfile.mkdtemp())
+extera_host._init({"plugins": str(host_dir / "plugins"), "settings": str(host_dir / "settings"), "lang": "en",
+                   "client_version": "7.5.4.1", "unknown_sources": True, "sandbox_off": True})
+
+
+def install(name):
+    path = str(ROOT / (name + ".plugin"))
+    findings = plugin_guard.scan(path)["findings"]
+    assert not findings, findings
+    info = extera_host._install({"path": path})
+    record = extera_host._records[name]
+    assert record.instance is not None and not info.get("error"), info
+    return record
+
+
+def click(kind, dialog):
+    [item] = extera_host._menu_list({"type": kind, "dialog_id": dialog})
+    extera_host._menu_click({"id": item["id"], "context": {"dialog_id": dialog}})
+    return item
+
+
+class FakeObs(threading.Thread):
+    """Just enough of obs-websocket 5, including the login check."""
+
+    def __init__(self, password):
+        super().__init__(daemon=True)
+        self.password, self.streaming, self.recording = password, False, False
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.start()
+
+    def run(self):
+        while True:
+            client, _ = self.listener.accept()
+            try:
+                self.serve(client)
+            except (OSError, struct.error):
+                pass
+            client.close()
+
+    @staticmethod
+    def send(client, value):
+        data = json.dumps(value).encode()
+        assert len(data) < 65536
+        client.sendall(b"\x81" + (bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))) + data)
+
+    @staticmethod
+    def receive(client):
+        first, size = struct.unpack("BB", client.recv(2, socket.MSG_WAITALL))
+        size &= 127
+        if size == 126:
+            [size] = struct.unpack(">H", client.recv(2, socket.MSG_WAITALL))
+        mask = client.recv(4, socket.MSG_WAITALL)
+        data = client.recv(size, socket.MSG_WAITALL) if size else b""
+        if first & 15 == 8:
+            raise OSError("closed")
+        return json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def serve(self, client):
+        head = client.recv(4096).decode()
+        key = next(line.split(": ")[1] for line in head.split("\r\n") if line.lower().startswith("sec-websocket-key"))
+        accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        client.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+        self.send(client, {"op": 0, "d": {"rpcVersion": 1, "authentication": {"challenge": "c", "salt": "s"}}})
+        secret = base64.b64encode(hashlib.sha256((self.password + "s").encode()).digest()).decode()
+        want = base64.b64encode(hashlib.sha256((secret + "c").encode()).digest()).decode()
+        if self.receive(client)["d"]["authentication"] != want:
+            return
+        self.send(client, {"op": 2, "d": {"negotiatedRpcVersion": 1}})
+        while True:
+            request = self.receive(client)["d"]["requestType"]
+            active = self.streaming if request == "GetStreamStatus" else self.recording
+            self.send(client, {"op": 7, "d": {"requestType": request, "responseData": {"outputActive": active}}})
+
+
+def wait_for(condition):
+    deadline = time.time() + 8
+    while time.time() < deadline and not condition():
+        time.sleep(0.05)
+    return condition()
+
+
+def test_copy_link():
+    record = install("copy_id_link")
+    assert click("PROFILE_ACTION_MENU", 42)["text"] == "Copy Link"
+    click("PROFILE_ACTION_MENU", -1234567890)
+    click("PROFILE_ACTION_MENU", -5)
+    extera_host.set_setting(record.id, "user_link", 1)
+    click("PROFILE_ACTION_MENU", 42)
+    assert copied == ["tg://user?id=42", "https://t.me/c/1234567890/1", "tg://chat?id=-5", "tg://chat?id=42"], copied
+    extera_host._deactivate(record)
+
+
+def test_updater():
+    record = install("exd_updater")
+    click("DRAWER_MENU", 0)
+    assert opened == ["tg://exd_update"], opened
+    extera_host._deactivate(record)
+
+
+def test_spoiler():
+    obs = FakeObs("right")
+    extera_host.set_setting("dm_media_spoiler_exd", "obs_url", "ws://127.0.0.1:%d" % obs.port)
+    extera_host.set_setting("dm_media_spoiler_exd", "obs_password", "wrong")
+    record = install("dm_media_spoiler_exd")
+    module = sys.modules[record.id]
+    module.POLL_SECONDS = module.RETRY_SECONDS = 0.1
+    plugin = record.instance
+    assert wait_for(lambda: "password" in plugin._note), plugin._note
+    record_note = plugin._note
+    extera_host._deactivate(record)
+    time.sleep(0.3)
+
+    extera_host.set_setting("dm_media_spoiler_exd", "obs_password", "right")
+    record = install("dm_media_spoiler_exd")
+    plugin = record.instance
+    sys.modules[record.id].POLL_SECONDS = 0.1
+    reminders = []
+    plugin._remind = lambda: reminders.append(1)
+    assert wait_for(lambda: plugin._note == "Connected to OBS."), (record_note, plugin._note)
+    time.sleep(2.3)
+    obs.recording = True
+    time.sleep(0.5)
+    assert not reminders, "recordings are off by default"
+    obs.streaming = True
+    assert wait_for(lambda: reminders)
+    time.sleep(0.5)
+    assert len(reminders) == 1, "one reminder per stream"
+    obs.streaming = False
+    assert wait_for(lambda: not plugin._active["obs"])
+    obs.streaming = True
+    assert wait_for(lambda: len(reminders) == 2)
+    assert len(plugin.create_settings()) == 9
+    type(plugin)._remind(plugin)
+    extera_host._deactivate(record)
+    time.sleep(3)
+    assert not [t for t in threading.enumerate() if t.name == "dm-media-spoiler"]
+    assert alerts and "Streamer Mode" in str(alerts[-1]), alerts
+
+
+failed = 0
+for name, test in [(n, t) for n, t in list(globals().items()) if n.startswith("test_")]:
+    try:
+        test()
+        print("ok  ", name)
+    except Exception as e:
+        failed += 1
+        import traceback
+        print("FAIL", name, type(e).__name__, e)
+        traceback.print_exc(limit=-3)
+print("failed:", failed)
+sys.exit(bool(failed))
