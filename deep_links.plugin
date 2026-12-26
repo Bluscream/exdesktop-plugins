@@ -12,7 +12,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 __description__ = "Adds Copy Link and Copy Deeplink entries where Telegram has none: profiles, chats, message senders, topics, the source of forwards, and message links by id. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -40,6 +40,7 @@ PATTERNS = {
     "public_post": ("https://t.me/%s/%d", "tg://resolve?domain=%s&post=%d"),
     "basic_group": "TL_chat",
     "chat_screen": "org.telegram.ui.ChatActivity",
+    "first_action": 0x4C494E4B,  # any number other plugins are unlikely to use
 }
 # Setting, menu, menu text, name in the settings, explanation
 MENU_LINKS = (
@@ -58,7 +59,6 @@ MESSAGE_LINKS = (
      "In public groups and channels, where Telegram's own link uses the username. Only opens for members."),
 )
 DEEPLINK_NAME = ("Link", "Deeplink")  # how the menu text of an entry becomes that of its deeplink
-FIRST_ACTION = 0x4C494E4B  # any number other plugins are unlikely to use
 
 
 def forms(kind, *values):
@@ -187,9 +187,10 @@ class DeepLinksPlugin(BasePlugin):
             found = find[key](message) if self.get_setting(key, True) else None
             if found:
                 link, deeplink = found
-                links[FIRST_ACTION + 2 * index] = (text, link)
+                action = PATTERNS["first_action"] + 2 * index
+                links[action] = (text, link)
                 if deeplinks and deeplink != link:
-                    links[FIRST_ACTION + 2 * index + 1] = (text.replace(*DEEPLINK_NAME), deeplink)
+                    links[action + 1] = (text.replace(*DEEPLINK_NAME), deeplink)
         return links
 
     def _fill(self, param):
@@ -200,7 +201,7 @@ class DeepLinksPlugin(BasePlugin):
 
     def _picked(self, param):
         action = int(param.args[0])
-        if FIRST_ACTION <= action < FIRST_ACTION + 2 * len(MESSAGE_LINKS):
+        if 0 <= action - PATTERNS["first_action"] < 2 * len(MESSAGE_LINKS):
             copy_to_clipboard(self._links(param.thisObject.selectedObject)[action][1])
 
     def create_settings(self):

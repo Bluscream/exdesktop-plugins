@@ -5,6 +5,7 @@ import json
 import os
 import re
 import threading
+import time
 
 import exd_ui
 import file_utils
@@ -17,7 +18,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.5.3"
+__version__ = "1.5.4"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -52,6 +53,8 @@ LOOKUP_DELAY = 1.5
 ANSWER_TIMEOUT = 30
 MAX_LOOKUPS = 100
 MAX_REMEMBERED = 50000
+MAX_TAGGED = 2000
+TAG_LIFETIME = 60  # seconds until a changed account type is noticed
 FLAGS = (("bot", "Bot"), ("premium", "Premium"), ("verified", "Verified"), ("support", "Support"),
          ("scam", "Scam"), ("fake", "Fake"), ("deleted", "Deleted"))
 
@@ -234,6 +237,7 @@ class UserUtilsPlugin(BasePlugin):
         super().__init__()
         self._datacenters = None
         self._tags = None
+        self._tagged = {}
 
     def on_plugin_load(self):
         self._apply_datacenters(self.get_setting("dc_tags", True))
@@ -249,30 +253,42 @@ class UserUtilsPlugin(BasePlugin):
     def _apply_datacenters(self, enabled):
         if enabled and self._datacenters is None:
             path = os.path.join(file_utils.get_plugin_dir(__id__), "datacenters.json")
-            self._datacenters = Datacenters(path, self.log, lambda: run_on_ui_thread(self._refresh_tags))
+            self._datacenters = Datacenters(path, self.log, lambda: run_on_ui_thread(self._redraw_tags))
         elif not enabled and self._datacenters is not None:
             self._datacenters.stop()
             self._datacenters = None
         self._refresh_tags()
 
     def _refresh_tags(self, *_):
+        self._tagged.clear()
+        self._redraw_tags()
+
+    def _redraw_tags(self):
         if self._tags is not None:
             self._tags.update()
+
+    def _person_tags(self, user_id):
+        """Texts and colors of the label and account type. Remembered, because asking the client for each message is slow."""
+        expires, tags = self._tagged.get(user_id, (0, ()))
+        if time.monotonic() < expires:
+            return tags
+        label = self.get_setting("labels", {}).get(str(user_id))
+        tags = [(label["text"], label["color"])] if label else []
+        user = get_messages_controller().getUser(user_id)
+        tags += [(text, color) for key, text, color, default in FLAG_TAGS
+                 if getattr(user, key, False) and self.get_setting("tag_" + key, default)]
+        if len(self._tagged) >= MAX_TAGGED:
+            self._tagged.clear()
+        self._tagged[user_id] = (time.monotonic() + TAG_LIFETIME, tags)
+        return tags
 
     def _tag(self, part):
         """Called by the client while it lays out a message, and cached until the next refresh."""
         if part.user_id <= 0:
             return
-        tags, colors = [part.text] if part.text else [], []
-        label = self.get_setting("labels", {}).get(str(part.user_id))
-        if label:
-            tags.append(label["text"])
-            colors.append(label["color"])
-        user = get_messages_controller().getUser(part.user_id)
-        for key, text, color, default in FLAG_TAGS:
-            if getattr(user, key, False) and self.get_setting("tag_" + key, default):
-                tags.append(text)
-                colors.append(color)
+        person = self._person_tags(part.user_id)
+        tags = [part.text] * bool(part.text) + [text for text, _ in person]
+        colors = [color for _, color in person]
         dc = self._datacenters and self._datacenters.get(part.user_id, part.dialog_id, part.message_id)
         if dc:
             tags.append(tag_text(dc, self.get_setting("dc_style", 0)))

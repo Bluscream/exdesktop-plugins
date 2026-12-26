@@ -80,6 +80,13 @@ def click(kind, dialog, text=None):
     return item
 
 
+def change_setting(plugin_id, key, value):
+    # The settings window saves the value and then calls on_change.
+    items = extera_host._settings_items(plugin_id)
+    [index] = [i["index"] for i in items if i.get("key") == key]
+    extera_host._setting_changed({"id": plugin_id, "index": index, "value": value})
+
+
 class FakeObs(threading.Thread):
     """Just enough of obs-websocket 5, including the login check."""
 
@@ -405,9 +412,29 @@ def test_labels_and_account_tags():
                                    "dialog_id": -1234567890, "message_id": 7, "user_id": user})
     assert tag(60) == {"text": "bot · contact"}, tag(60)
     assert tag(61, "admin") == {"text": "admin · scam", "color": "#E05A5A"}, tag(61, "admin")
-    extera_host.set_setting(record.id, "tag_premium", True)
-    extera_host.set_setting(record.id, "tag_bot", False)
+    change_setting(record.id, "tag_premium", True)
+    change_setting(record.id, "tag_bot", False)
     assert tag(60)["text"] == "contact · premium"
+    asked = []
+    extera.peer_info = lambda ident: asked.append(ident) or peer_info(ident)
+    with extera_host._plugin_context(record.id):
+        plugin._refresh_tags()
+    assert [tag(60)["text"] for _ in range(20)] == ["contact · premium"] * 20 and asked == [60], "one lookup for many messages"
+    with extera_host._plugin_context(record.id):
+        plugin._redraw_tags()
+    assert tag(60) and asked == [60], "new datacenters do not look everybody up again"
+    module.TAG_LIFETIME = 0
+    with extera_host._plugin_context(record.id):
+        plugin._refresh_tags()
+    PEERS[60]["contact"] = False
+    assert tag(60)["text"] == "premium"
+    PEERS[60]["contact"] = True
+    assert tag(60)["text"] == "contact · premium", "a changed account type is noticed after a while"
+    module.MAX_TAGGED = 2
+    for user in range(100, 110):
+        tag(user)
+    assert len(plugin._tagged) <= 2, "does not grow forever"
+    extera.peer_info = peer_info
 
     sheets = []
     ui = module.exd_ui.md3
