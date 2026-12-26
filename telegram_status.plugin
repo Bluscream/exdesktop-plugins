@@ -11,7 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import exd_ui
-from android_utils import copy_to_clipboard, run_on_ui_thread
+from android.widget import LinearLayout, TextView
+from android_utils import copy_to_clipboard, dp, run_on_ui_thread
 from base_plugin import BasePlugin, HookResult, HookStrategy, MenuItemData, MenuItemType
 from client_utils import get_connections_manager, get_last_fragment, send_text
 from ui.bulletin import BulletinHelper
@@ -19,7 +20,7 @@ from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "telegram_status"
 __name__ = "Telegram Status"
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 __description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -43,6 +44,9 @@ DOWN = ("🔴", "Down")
 CONNECTION = {1: "Connecting", 2: "No network", 3: "Connected", 4: "Connecting to the proxy", 5: "Updating"}
 COMMANDS = ".status, .tgstatus"
 STALE_SECONDS = 1800
+# Color and square for pings below each limit in milliseconds. Messages cannot have colored text, hence the squares.
+PING_LEVELS = ((80, 0xFF5DC26A, "🟩"), (150, 0xFFE5A64E, "🟧"), (float("inf"), 0xFFE05A5A, "🟥"))
+MUTED = 0xFF8A939B
 
 
 def ago(timestamp, now):
@@ -53,6 +57,12 @@ def ago(timestamp, now):
     return "%d h" % (minutes // 60) if minutes < 48 * 60 else "%d d" % (minutes // 1440)
 
 
+def ping_level(ping):
+    """Color and square. No answer counts as the worst ping."""
+    ping = PING_LEVELS[-2][0] if ping is None else ping
+    return next((color, square) for limit, color, square in PING_LEVELS if ping < limit)
+
+
 def measure(server):
     """Milliseconds for one round trip, or None. The first request only opens the connection."""
     try:
@@ -61,6 +71,10 @@ def measure(server):
         return round(min(times[1:]).total_seconds() * 1000)
     except (requests.RequestException, OSError):
         return None
+
+
+def squared(ping):
+    return "%s %d ms" % (ping_level(ping)[1], ping)
 
 
 class Report:
@@ -86,12 +100,49 @@ class Report:
         lines = ["Telegram status: " + self.summary()]
         for dc in sorted(self.centers):
             icon, name = self.state(dc)
-            parts = [name] + ([] if name == DOWN[1] else ["%d ms" % self.centers[dc]["ping"]])
+            parts = [name] + ([] if name == DOWN[1] else [squared(self.centers[dc]["ping"])])
             if with_own and self.own.get(dc) is not None:
-                parts.append("%d ms from me" % self.own[dc])
+                parts.append(squared(self.own[dc]) + " from me")
             lines.append("%s DC%d %s: %s" % (icon, dc, DATACENTERS[dc][0], ", ".join(parts + self.history(dc, now)[:1])))
         lines.append("Checked %s ago by OctoGram" % ago(self.checked, now))
         return "\n".join(lines)
+
+
+class CenterView(LinearLayout):
+    """One datacenter in the window: name and state on the left, the two colored pings on the right."""
+
+    def __init__(self, title):
+        super().__init__(None)
+        self.setOrientation(0)
+        self.setPadding(0, dp(5), 0, dp(5))
+        self.title, self.details = self._column((15, 13), 1)
+        self.own, self.octogram = self._column((14, 13), 0)
+        self.title.setText(title)
+        self.details.setTextColor(MUTED)
+
+    def _column(self, sizes, weight):
+        column = LinearLayout(None)
+        column.setOrientation(1)
+        texts = []
+        for size in sizes:
+            text = TextView(None)
+            text.setTextSize(size)
+            text.setSingleLine(True)
+            if not weight:
+                text.setGravity(5)
+            column.addView(text, LinearLayout.LayoutParams(-1, -2))
+            texts.append(text)
+        params = LinearLayout.LayoutParams(0 if weight else -2, -2)
+        params.weight = float(weight)
+        self.addView(column, params)
+        return texts
+
+    def show(self, title, details, own, octogram):
+        self.title.setText(title)
+        self.details.setText(details)
+        for view, name, ping in ((self.own, "you", own), (self.octogram, "OctoGram", octogram)):
+            view.setText("%s: %s" % (name, "no answer" if ping is None else "%d ms" % ping))
+            view.setTextColor(ping_level(ping)[0])
 
 
 def fetch(with_own):
@@ -144,7 +195,7 @@ class TelegramStatusPlugin(BasePlugin):
     def _open(self, context):
         ui = exd_ui.md3
         summary = ui.Row("Loading…", icon="msg_stats")
-        rows = {dc: ui.Row("DC%d · %s" % (dc, place), "…", value="…") for dc, (place, _) in DATACENTERS.items()}
+        rows = {dc: CenterView("DC%d · %s" % (dc, place)) for dc, (place, _) in DATACENTERS.items()}
         connection = ui.Row("Your connection", icon="msg_link", value="…")
         shown = []
 
@@ -162,10 +213,8 @@ class TelegramStatusPlugin(BasePlugin):
             for dc, row in rows.items():
                 if dc in report.centers:
                     icon, name = report.state(dc)
-                    own = report.own.get(dc)
-                    row.set(title="%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]),
-                            subtitle=" · ".join([name] + report.history(dc, now)),
-                            value="%s you · %d ms OctoGram" % ("%d ms" % own if own is not None else "no answer", report.centers[dc]["ping"]))
+                    row.show("%s DC%d · %s" % (icon, dc, DATACENTERS[dc][0]), " · ".join([name] + report.history(dc, now)),
+                             report.own.get(dc), None if name == DOWN[1] else report.centers[dc]["ping"])
 
         def refresh(view=None):
             summary.set(title="Loading…", subtitle="")
@@ -175,7 +224,7 @@ class TelegramStatusPlugin(BasePlugin):
             if shown:
                 copy_to_clipboard(shown[0].text(self.get_setting("share_own", False), time.time()))
 
-        ui.show("Telegram Status", summary, ui.Header("Datacenters"), *rows.values(), ui.Header("This computer"), connection,
+        ui.show("Telegram Status", summary, ui.Header("Datacenters"), ui.Card(*rows.values()), ui.Header("This computer"), connection,
                 ui.Buttons(ui.Button("Copy", copy, look="tonal"), ui.Button("Refresh", refresh)))
         refresh()
 

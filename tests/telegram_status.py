@@ -77,15 +77,15 @@ def test_command():
     print(text)
     assert (peer, entities, reply) == (-5, "[]", 77), (peer, entities, reply)
     assert text.splitlines() == [
-        "Telegram status: 1 down, 1 slow", "🟡 DC1 Miami: Slow, 131 ms, last outage 3 d ago",
-        "🟢 DC2 Amsterdam: Online, 38 ms, last lag 2 h ago", "🟢 DC3 Miami: Online, 137 ms",
-        "🔴 DC4 Amsterdam: Down, last outage 1 min ago", "🟢 DC5 Singapore: Online, 176 ms", "Checked 2 min ago by OctoGram"]
+        "Telegram status: 1 down, 1 slow", "🟡 DC1 Miami: Slow, 🟧 131 ms, last outage 3 d ago",
+        "🟢 DC2 Amsterdam: Online, 🟩 38 ms, last lag 2 h ago", "🟢 DC3 Miami: Online, 🟧 137 ms",
+        "🔴 DC4 Amsterdam: Down, last outage 1 min ago", "🟢 DC5 Singapore: Online, 🟥 176 ms", "Checked 2 min ago by OctoGram"]
     extera_host.set_setting(record.id, "share_own", True)
     extera_host.set_setting(record.id, "commands", "/status")
     assert send(".status") == "default" and send("/status", 9) == "cancel"
     wait_for(lambda: sent)
     _, text, _, reply = sent.pop()
-    assert reply == 9 and "38 ms, 14 ms from me" in text and asked == [False, True]
+    assert reply == 9 and "🟩 38 ms, 🟩 14 ms from me" in text and asked == [False, True]
 
 
 def test_failure_sends_nothing():
@@ -105,11 +105,19 @@ def test_window():
     ui.show = lambda title, *items: sheets.append(items) or real_show(title, *items)
     [item] = extera_host._menu_list({"type": "DRAWER_MENU"})
     extera_host._menu_click({"id": item["id"], "context": {}})
-    summary, _, *rows, _, connection, buttons = sheets[0]
+    summary, _, card, _, connection, buttons = sheets[0]
+    rows = [card.getChildAt(i) for i in range(card.getChildCount())]
     wait_for(lambda: summary._props["title"] == "1 down, 1 slow")
     assert connection._props["value"] == "Connected" and len(rows) == 5
-    assert rows[1]._props["value"] == "14 ms you · 38 ms OctoGram" and rows[3]._props["value"].startswith("no answer")
-    assert rows[0]._props["subtitle"] == "Slow · last outage 3 d ago · last lag 1 min ago", rows[0]._props
+    green, orange, red = (color for _, color, _ in module.PING_LEVELS)
+
+    def pings(row):
+        return [(view.getText(), view._props["color"]) for view in (row.own, row.octogram)]
+    assert pings(rows[0]) == [("you: 116 ms", orange), ("OctoGram: 131 ms", orange)], pings(rows[0])
+    assert pings(rows[1]) == [("you: 14 ms", green), ("OctoGram: 38 ms", green)]
+    assert pings(rows[3]) == [("you: no answer", red), ("OctoGram: no answer", red)]
+    assert pings(rows[4]) == [("you: 163 ms", red), ("OctoGram: 176 ms", red)]
+    assert rows[0].details.getText() == "Slow · last outage 3 d ago · last lag 1 min ago"
     copy = buttons.getChildAt(0)
     with extera_host._plugin_context(record.id):
         copy._click(copy)
