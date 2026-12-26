@@ -2,7 +2,7 @@
 
 Plugins for [exDesktop](https://github.com/metawka/exDesktop) 7.5.4.1 or newer. Open a `.plugin` file with exDesktop to install it.
 
-- **User Utils**: adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu.
+- **User Utils**: adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Tags people in groups with their datacenter, such as `DC4 AMS`.
 - **DM Media Spoiler**: reminds you to turn on Streamer Mode when OBS or a Linux screencast starts. It does not hide anything itself, because exDesktop lets plugins toggle Streamer Mode but not read whether it is on.
 - **exDesktop Updater**: opens exDesktop's own update window from the main menu.
 

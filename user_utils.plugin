@@ -1,16 +1,22 @@
-"""Adds Copy Link and Copy Profile to the profile menu."""
+"""Adds Copy Link and Copy Profile to the profile menu, and datacenter tags to people in chats."""
 
+import json
+import os
 import re
+import threading
 
-from android_utils import copy_to_clipboard
+import exd_ui
+import file_utils
+from android_utils import copy_to_clipboard, run_on_ui_thread
 from base_plugin import BasePlugin, MenuItemData, MenuItemType
-from client_utils import get_messages_controller
+from client_utils import get_messages_controller, send_request
+from org.telegram.tgnet import TLRPC
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.1.0"
-__description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu."
+__version__ = "1.2.0"
+__description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Shows the datacenter of people next to their name in groups."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
 __category__ = "utilities"
@@ -18,7 +24,7 @@ __desktop__ = True
 __desktop_os__ = "windows"
 __desktop_min_version__ = "7.5.4.1"
 __requirements__ = []
-__permissions__ = ["ui", "messages.read"]
+__permissions__ = ["ui", "messages.read", "hooks"]
 
 PATTERNS = {
     "user_links": ("tg://user?id=%d", "tg://chat?id=%d"),
@@ -26,9 +32,16 @@ PATTERNS = {
     "group_link": "tg://chat?id=-%d",
     "public_link": "https://t.me/%s",
     "basic_group": "TL_chat",
+    "tag_part": "message.tag",
+    "flood_wait": "FLOOD_WAIT_",
     "markdown": re.compile(r"([\\`*_~|\[\]])"),
 }
 CHANNEL_ID_BASE = 10 ** 12
+# Place and color of each datacenter
+DATACENTERS = {1: ("MIA", "#E17076"), 2: ("AMS", "#7BC862"), 3: ("MIA", "#E5A64E"), 4: ("AMS", "#65AADD"), 5: ("SIN", "#A695E7")}
+LOOKUP_DELAY = 1.5
+MAX_LOOKUPS = 100
+MAX_REMEMBERED = 50000
 FLAGS = (("bot", "Bot"), ("premium", "Premium"), ("verified", "Verified"), ("support", "Support"),
          ("scam", "Scam"), ("fake", "Fake"), ("deleted", "Deleted"))
 
@@ -78,11 +91,160 @@ def profile_markdown(user, chat, about, style, phone):
     return "\n".join(lines)
 
 
+def tag_text(dc, style):
+    place = DATACENTERS[dc][0]
+    return ("DC%d %s" % (dc, place), "DC%d" % dc, place)[style]
+
+
+class Datacenters:
+    """Remembers which datacenter people are on and asks Telegram about new ones in batches.
+
+    Telegram only reveals it through the profile photo, so people without a visible one stay unknown.
+    """
+
+    def __init__(self, path, log, on_found):
+        self.path = path
+        self.log = log
+        self.on_found = on_found
+        self.known = {}
+        self.asked = set()
+        self.waiting = {}
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.stopped = threading.Event()
+        try:
+            with open(path, encoding="utf-8") as saved:
+                self.known = {int(user): dc for user, dc in json.load(saved).items() if dc in DATACENTERS}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            self.log("The saved datacenters could not be read: %s" % e)
+        threading.Thread(target=self._run, name="user-utils", daemon=True).start()
+
+    def get(self, user_id, dialog_id, message_id):
+        """The datacenter, or None for now. Unknown people are looked up in the background."""
+        dc = self.known.get(user_id)
+        if dc is None and user_id not in self.asked:
+            with self.lock:
+                self.asked.add(user_id)
+                self.waiting[user_id] = (dialog_id, message_id)
+            self.wake.set()
+        return dc
+
+    def stop(self):
+        self.stopped.set()
+        self.wake.set()
+
+    def _run(self):
+        while not self.stopped.is_set():
+            self.wake.wait()
+            # Opening a chat shows many people at once, so collect them first.
+            if self.stopped.wait(LOOKUP_DELAY):
+                return
+            self.wake.clear()
+            with self.lock:
+                batch = {user: self.waiting.pop(user) for user in list(self.waiting)[:MAX_LOOKUPS]}
+                if self.waiting:
+                    self.wake.set()
+            if batch:
+                try:
+                    self._look_up(batch)
+                except Exception as e:  # one failed batch must not end the lookups
+                    self.log("Looking up datacenters failed: %s" % type(e).__name__)
+
+    def _look_up(self, batch):
+        controller = get_messages_controller()
+        direct, seen = [], []
+        for user_id, (dialog_id, message_id) in batch.items():
+            peer = controller.getInputUser(user_id)
+            if getattr(peer, "access_hash", 0):
+                direct.append(peer)
+            elif 0 < message_id < 2 ** 31:
+                seen.append(TLRPC.TL_inputUserFromMessage(
+                    peer=controller.getInputPeer(dialog_id), msg_id=message_id, user_id=user_id))
+        found = {}
+        for people in (direct, seen):
+            if people and not self.stopped.is_set():
+                for user in self._ask(people):
+                    dc = getattr(getattr(user, "photo", None), "dc_id", 0)
+                    if dc in DATACENTERS:
+                        found[user.id] = dc
+        if found and not self.stopped.is_set():
+            if len(self.known) > MAX_REMEMBERED:
+                self.known = {}
+            self.known.update(found)
+            self._save()
+            self.on_found()
+
+    def _ask(self, people):
+        answered, answer = threading.Event(), []
+
+        def on_answer(response, error):
+            answer.extend((response, error))
+            answered.set()
+
+        send_request(TLRPC.TL_users_getUsers(id=people), on_answer)
+        if not answered.wait(30):
+            return []
+        response, error = answer
+        if error is None:
+            return response
+        text = str(getattr(error, "text", ""))
+        self.log("Telegram did not answer a datacenter lookup: %s" % text)
+        if text.startswith(PATTERNS["flood_wait"]):
+            self.stopped.wait(int(text.rpartition("_")[2]))
+        return []
+
+    def _save(self):
+        try:
+            with open(self.path + ".tmp", "w", encoding="utf-8") as saved:
+                json.dump(self.known, saved)
+            os.replace(self.path + ".tmp", self.path)
+        except OSError as e:
+            self.log("The datacenters could not be saved: %s" % e)
+
+
 class UserUtilsPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__()
+        self._datacenters = None
+        self._tags = None
+
     def on_plugin_load(self):
+        self._apply_tags(self.get_setting("dc_tags", True))
         for text, icon, action in (("Copy Link", "msg_link", self._copy_link), ("Copy Profile", "msg_copy", self._copy_profile)):
             self.add_menu_item(MenuItemData(
                 menu_type=MenuItemType.PROFILE_ACTION_MENU, text=text, icon=icon, on_click=action))
+
+    def on_plugin_unload(self):
+        self._apply_tags(False)
+
+    def _apply_tags(self, enabled):
+        if enabled and self._tags is None:
+            path = os.path.join(file_utils.get_plugin_dir(__id__), "datacenters.json")
+            self._datacenters = Datacenters(path, self.log, lambda: run_on_ui_thread(self._refresh_tags))
+            self._tags = exd_ui.part(PATTERNS["tag_part"], self._tag)
+        elif not enabled and self._tags is not None:
+            self._datacenters.stop()
+            self._tags.cancel()
+            self._tags = None
+
+    def _refresh_tags(self, *_):
+        if self._tags is not None:
+            self._tags.update()
+
+    def _tag(self, part):
+        """Called by the client while it lays out a message, and cached until the next refresh."""
+        if part.user_id <= 0:
+            return
+        dc = self._datacenters.get(part.user_id, part.dialog_id, part.message_id)
+        if dc is None:
+            return
+        text = tag_text(dc, self.get_setting("dc_style", 0))
+        if part.text:
+            part.text = "%s · %s" % (part.text, text)
+        else:
+            part.text, part.color = text, DATACENTERS[dc][1]
 
     def _copy_link(self, context):
         user, chat = context.get("user"), context.get("chat")
@@ -100,6 +262,10 @@ class UserUtilsPlugin(BasePlugin):
 
     def create_settings(self):
         return [
+            Header(text="Datacenter tags"),
+            Switch(key="dc_tags", text="Add Datacenter tags to users", default=True, on_change=self._apply_tags,
+                   subtext="Shown next to names in groups. Needs a visible profile photo."),
+            Selector(key="dc_style", text="Tag text", default=0, items=["DC4 AMS", "DC4", "AMS"], on_change=self._refresh_tags),
             Header(text="Links"),
             Selector(key="user_link", text="Link to people", default=0, items=["Telegram on phones", "exDesktop"]),
             Divider(text="Telegram on phones: tg://user?id=…, which exDesktop itself cannot open. "

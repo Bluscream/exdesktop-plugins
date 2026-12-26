@@ -29,7 +29,20 @@ extera.peer_info = lambda ident: json.dumps(PEERS.get(ident, {}))
 extera.copy = copied.append
 extera.open_url = opened.append
 extera.show_alert = lambda *args: alerts.append(args)
-extera.run_on_main = lambda callback, *args: callback()
+extera.sbx_owner = extera.sbx_push = extera.sbx_pop = None
+
+
+def run_on_main(callback, *args):
+    # The real client remembers the plugin that asked and runs the callback in its name.
+    with extera_host._plugin_context(owner_of_thread()):
+        callback()
+
+
+def owner_of_thread():
+    return extera_host.current_plugin_id() or {"user-utils": "user_utils"}.get(threading.current_thread().name, "dm_media_spoiler_exd")
+
+
+extera.run_on_main = run_on_main
 extera.__getattr__ = lambda name: (lambda *args: None)
 sys.modules["_extera"] = extera
 
@@ -120,6 +133,7 @@ def wait_for(condition):
 
 
 def test_user_utils():
+    extera_host.set_setting("user_utils", "dc_tags", False)
     record = install("user_utils")
     for dialog in (42, -1234567890, -5):
         click("PROFILE_ACTION_MENU", dialog, "Copy Link")
@@ -141,8 +155,60 @@ def test_user_utils():
     assert "(client): `1234567890`" in copied[-1] and "(bot): `-1001234567890`" in copied[-1] and "Members: 12" in copied[-1]
     click("PROFILE_ACTION_MENU", -5, "Copy Profile")
     assert "(bot): `-5`" in copied[-1]
-    assert len(record.instance.create_settings()) == 5
+    assert len(record.instance.create_settings()) == 8
     extera_host._deactivate(record)
+
+def test_datacenter_tags():
+    import tl_runtime
+    commands, asked = [], []
+
+    def ui_command(raw):
+        commands.append(json.loads(raw))
+        return "{}"
+    extera.ui_command = ui_command
+    extera_host.set_setting("user_utils", "dc_tags", True)
+    PEERS.update({50: {"type": "user", "bare_id": "50", "access_hash": "9", "name": "Hash"},
+                  51: {"type": "user", "bare_id": "51", "name": "Min"},
+                  52: {"type": "user", "bare_id": "52", "access_hash": "9", "name": "No photo"}})
+    record = install("user_utils")
+    module, plugin = sys.modules[record.id], record.instance
+    module.LOOKUP_DELAY = 0.1
+    tl = module.TLRPC
+    photos = {50: 4, 51: 5}
+
+    def send(request, callback, account=None):
+        assert tl_runtime.serialize(request)
+        ids = [person.user_id for person in request.id]
+        asked.append((type(request.id[0]).__name__, ids))
+        callback([tl.TL_user(id=i, photo=tl.TL_userProfilePhoto(photo_id=1, dc_id=photos[i]) if i in photos else None)
+                  for i in ids], None)
+    module.send_request = send
+    token = next(c["token"] for c in commands if c["op"] == "part" and c["part"] == "message.tag")
+
+    def tag(user, text=""):
+        return extera_host._event({"type": "widget_part", "token": token, "part": "message.tag", "text": text,
+                                   "dialog_id": -1234567890, "message_id": 7, "user_id": user})
+    assert tag(50) == {} and tag(51) == {} and tag(52) == {} and tag(-1234567890) == {}
+    assert wait_for(lambda: any(c["op"] == "update" and c["token"] == token for c in commands)), commands
+    assert asked == [("TL_inputUser", [50, 52]), ("TL_inputUserFromMessage", [51])], asked
+    assert tag(50) == {"text": "DC4 AMS", "color": "#65AADD"}, tag(50)
+    assert tag(51, "admin") == {"text": "admin · DC5 SIN"}, tag(51, "admin")
+    assert tag(52) == {}
+    time.sleep(0.4)
+    assert len(asked) == 2, "nobody is asked about twice"
+    extera_host.set_setting(record.id, "dc_style", 1)
+    assert tag(50)["text"] == "DC4"
+    extera_host.set_setting(record.id, "dc_style", 0)
+    with extera_host._plugin_context(record.id):
+        plugin._apply_tags(False)
+    assert commands[-1]["op"] == "cancel" and tag(50) == {}
+    extera_host._deactivate(record)
+    record = install("user_utils")
+    assert record.instance._datacenters.known == {50: 4, 51: 5}, "remembered after a restart"
+    extera_host._deactivate(record)
+    time.sleep(2)
+    assert not [t for t in threading.enumerate() if t.name == "user-utils"]
+
 
 def test_updater():
     record = install("exd_updater")
