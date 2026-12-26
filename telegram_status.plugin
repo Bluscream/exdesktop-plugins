@@ -20,7 +20,7 @@ from ui.settings import Divider, Header, Input, Switch
 
 __id__ = "telegram_status"
 __name__ = "Telegram Status"
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 __description__ = "Shows whether Telegram's datacenters are up, their pings and last outages. Send .status in a chat to share it."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -48,6 +48,8 @@ GENERAL_TOPIC = 1
 # Color and square for pings below each limit in milliseconds. Messages cannot have colored text, hence the squares.
 PING_LEVELS = ((80, 0xFF5DC26A, "🟩"), (150, 0xFFE5A64E, "🟧"), (float("inf"), 0xFFE05A5A, "🟥"))
 MUTED = 0xFF8A939B
+# Fits the longest state line, so the pings start right after it and line up
+STATE_WIDTH = 320
 
 
 def ago(timestamp, now):
@@ -121,18 +123,18 @@ class Report:
 
 
 class CenterView(LinearLayout):
-    """One datacenter in the window: name and state on the left, the two colored pings on the right."""
+    """One datacenter in the window: name and state, then the two colored pings right beside them."""
 
     def __init__(self, title):
         super().__init__(None)
         self.setOrientation(0)
         self.setPadding(0, dp(5), 0, dp(5))
-        self.title, self.details = self._column((15, 13), 1)
-        self.own, self.octogram = self._column((14, 13), 0)
+        self.title, self.details = self._column((15, 13), dp(STATE_WIDTH))
+        self.own, self.octogram = self._column((14, 13), -2)
         self.title.setText(title)
         self.details.setTextColor(MUTED)
 
-    def _column(self, sizes, weight):
+    def _column(self, sizes, width):
         column = LinearLayout(None)
         column.setOrientation(1)
         texts = []
@@ -140,13 +142,9 @@ class CenterView(LinearLayout):
             text = TextView(None)
             text.setTextSize(size)
             text.setSingleLine(True)
-            if not weight:
-                text.setGravity(5)
             column.addView(text, LinearLayout.LayoutParams(-1, -2))
             texts.append(text)
-        params = LinearLayout.LayoutParams(0 if weight else -2, -2)
-        params.weight = float(weight)
-        self.addView(column, params)
+        self.addView(column, LinearLayout.LayoutParams(width, -2))
         return texts
 
     def show(self, title, details, own, octogram):
