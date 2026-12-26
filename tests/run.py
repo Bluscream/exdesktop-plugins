@@ -55,7 +55,8 @@ extera_host._init({"plugins": str(host_dir / "plugins"), "settings": str(host_di
 
 
 def install(name):
-    path = str(ROOT / (name + ".plugin"))
+    # The plugin called Bluscream keeps its first id, so saved labels survive the rename.
+    path = str(ROOT / ({"user_utils": "bluscream"}.get(name, name) + ".plugin"))
     findings = plugin_guard.scan(path)["findings"]
     assert not findings, findings
     info = extera_host._install({"path": path})
@@ -137,15 +138,17 @@ def test_user_utils():
     record = install("user_utils")
     for dialog in (42, -1234567890, -5):
         click("PROFILE_ACTION_MENU", dialog, "Copy Link")
-    extera_host.set_setting(record.id, "user_link", 1)
-    click("PROFILE_ACTION_MENU", 42, "Copy Link")
-    assert copied == ["tg://user?id=42", "https://t.me/c/1234567890/1", "tg://chat?id=-5", "tg://chat?id=42"], copied
-    extera_host.set_setting(record.id, "user_link", 0)
+    for app in (1, 2):
+        extera_host.set_setting(record.id, "link_app", app)
+        click("PROFILE_ACTION_MENU", 42, "Copy Link")
+    assert copied == ["tg://chat?id=42", "https://t.me/c/1234567890/1", "tg://chat?id=-5",
+                      "tg://openmessage?user_id=42", "tg://user?id=42"], copied
     click("PROFILE_ACTION_MENU", 42, "Copy Profile")
     print(copied[-1])
     assert copied[-1] == "\n".join((
         "Name: Ada L\\_ove", "Username: @ada", "Profile ID (client): `42`", "Profile ID (bot): `42`",
-        "Profile Link: tg://user?id=42", "Public Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
+        "Profile Link (exDesktop): tg://chat?id=42", "Profile Link (Android): tg://openmessage?user_id=42",
+        "Profile Link (iPhone): tg://user?id=42", "Public Link: https://t.me/ada", "Flags: Premium", "Bio:", "> Math",
         "> \\*Engines\\*"))
     extera_host.set_setting(record.id, "phone", True)
     click("PROFILE_ACTION_MENU", 42, "Copy Profile")
@@ -153,6 +156,7 @@ def test_user_utils():
     click("PROFILE_ACTION_MENU", -1234567890, "Copy Profile")
     print(copied[-1])
     assert "(client): `1234567890`" in copied[-1] and "(bot): `-1001234567890`" in copied[-1] and "Members: 12" in copied[-1]
+    assert "Profile Link: https://t.me/c/1234567890/1" in copied[-1]
     click("PROFILE_ACTION_MENU", -5, "Copy Profile")
     assert "(bot): `-5`" in copied[-1]
     assert len(record.instance.create_settings()) == 16

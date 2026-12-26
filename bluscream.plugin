@@ -16,8 +16,8 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
-__name__ = "User Utils"
-__version__ = "1.3.1"
+__name__ = "Bluscream"
+__version__ = "1.4.0"
 __description__ = "Adds Copy Link, which uses the id instead of the username, and Copy Profile as Markdown to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -29,7 +29,8 @@ __requirements__ = []
 __permissions__ = ["ui", "messages.read", "hooks"]
 
 PATTERNS = {
-    "user_links": ("tg://user?id=%d", "tg://chat?id=%d"),
+    # No link by id opens in every app, so each one gets its own.
+    "user_links": {"exDesktop": "tg://chat?id=%d", "Android": "tg://openmessage?user_id=%d", "iPhone": "tg://user?id=%d"},
     "channel_link": "https://t.me/c/%d/1",
     "group_link": "tg://chat?id=-%d",
     "public_link": "https://t.me/%s",
@@ -58,9 +59,9 @@ def is_basic_group(chat):
     return type(chat).__name__ == PATTERNS["basic_group"]
 
 
-def link_for(user, chat, style):
+def link_for(user, chat, app):
     if user is not None:
-        return PATTERNS["user_links"][style] % user.id
+        return PATTERNS["user_links"][app] % user.id
     return PATTERNS["group_link" if is_basic_group(chat) else "channel_link"] % chat.id
 
 
@@ -75,19 +76,21 @@ def escape(text):
     return PATTERNS["markdown"].sub(r"\\\1", text)
 
 
-def profile_markdown(user, chat, about, style, phone):
+def profile_markdown(user, chat, about, phone):
     """One line per known detail. The bio comes last because it can have several lines."""
     peer = user if user is not None else chat
     name = " ".join(part for part in (user.first_name, user.last_name) if part) if user is not None else chat.title
     username = getattr(peer, "username", None)
     flags = [label for key, label in FLAGS if getattr(peer, key, False)]
     members = 0 if user is not None else chat.participants_count
+    links = ([("Profile Link (%s)" % app, link_for(user, chat, app)) for app in PATTERNS["user_links"]] if user is not None
+             else [("Profile Link", link_for(user, chat, None))])
     rows = [
         ("Name", escape(name or "")),
         ("Username", "@" + username if username else ""),
         ("Profile ID (client)", "`%d`" % peer.id),
         ("Profile ID (bot)", "`%d`" % bot_id(user, chat)),
-        ("Profile Link", link_for(user, chat, style)),
+        *links,
         ("Public Link", PATTERNS["public_link"] % username if username else ""),
         ("Phone", "`+%s`" % user.phone.lstrip("+") if phone and user is not None and user.phone else ""),
         ("Members", str(members) if members else ""),
@@ -301,7 +304,7 @@ class UserUtilsPlugin(BasePlugin):
     def _copy_link(self, context):
         user, chat = context.get("user"), context.get("chat")
         if user is not None or chat is not None:
-            copy_to_clipboard(link_for(user, chat, self.get_setting("user_link", 0)))
+            copy_to_clipboard(link_for(user, chat, list(PATTERNS["user_links"])[self.get_setting("link_app", 0)]))
 
     def _copy_profile(self, context):
         user, chat = context.get("user"), context.get("chat")
@@ -309,8 +312,7 @@ class UserUtilsPlugin(BasePlugin):
             return
         controller = get_messages_controller()
         full = controller.getUserFull(user.id) if user is not None else controller.getChatFull(chat.id)
-        copy_to_clipboard(profile_markdown(user, chat, full and full.about, self.get_setting("user_link", 0),
-                                           self.get_setting("phone", False)))
+        copy_to_clipboard(profile_markdown(user, chat, full and full.about, self.get_setting("phone", False)))
 
     def create_settings(self):
         return [
@@ -323,10 +325,9 @@ class UserUtilsPlugin(BasePlugin):
                    subtext="Shown next to names in groups. Needs a visible profile photo."),
             Selector(key="dc_style", text="Tag text", default=0, items=["DC4 AMS", "DC4", "AMS"], on_change=self._refresh_tags),
             Header(text="Links"),
-            Selector(key="user_link", text="Link to people", default=0, items=["Telegram on phones", "exDesktop"]),
-            Divider(text="Telegram on phones: tg://user?id=…, which exDesktop itself cannot open. "
-                         "exDesktop: tg://chat?id=…, which only exDesktop opens. "
-                         "Either way, the app must have seen that person before."),
+            Selector(key="link_app", text="Links to people open in", default=0, items=list(PATTERNS["user_links"])),
+            Divider(text="No link by id opens in every app, and the app must have seen that person before. "
+                         "Copy Profile lists all of them. Links to channels and supergroups work everywhere, for members."),
             Header(text="Copy Profile"),
             Switch(key="phone", text="Include the phone number", default=False, subtext="Only when you can see it."),
         ]
