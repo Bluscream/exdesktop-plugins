@@ -176,6 +176,18 @@ def test_deep_links():
         for kind in ("PROFILE_ACTION_MENU", "CHAT_ACTION_MENU"):
             click(kind, dialog, "Copy Link")
             assert copied.pop() == link
+    for dialog, text, link in ((42, "Copy Public Link", "https://t.me/ada?profile"), (-777, "Copy Public Link", "https://t.me/news"),
+                               (42, "Copy Phone Link", "https://t.me/+491701234567?profile")):
+        click("PROFILE_ACTION_MENU", dialog, text)
+        assert copied.pop() == link
+    for dialog, text in ((43, "Copy Public Link"), (43, "Copy Phone Link"), (-5, "Copy Public Link"), (-5, "Copy Phone Link")):
+        click("PROFILE_ACTION_MENU", dialog, text)
+        assert not copied, "nothing to copy"
+    PEERS[-888] = {"type": "channel", "bare_id": "888", "name": "Forum", "megagroup": True, "forum": True}
+    message(-888, 16, "channel", topic_id=4)
+    assert menu(-888, 16) == {"Copy Sender Link": "tg://openmessage?user_id=42", "Copy Topic Link": "https://t.me/c/888/4"}
+    message(-1234567890, 17, "channel", topic_id=1)
+    assert "Copy Topic Link" not in menu(-1234567890, 17), "groups without topics report topic 1"
     message(-1234567890, 9, "channel")
     assert menu(-1234567890, 9) == {"Copy Sender Link": "tg://openmessage?user_id=42"}
     message(-1234567890, 10, "channel", out=True)
@@ -198,8 +210,10 @@ def test_deep_links():
         handled = extera_host._event({"type": "intent", "before": True, "context": {
             "url": "tg://" + host, "scheme": "tg", "host": host, "path": "", "query_args": query}})
         return handled, list(opened)
-    ada = (True, ["tg://resolve?domain=ada"])
-    assert follow("user", id="42") == ada and follow("openmessage", user_id="42") == ada
+    assert follow("user", id="42") == (True, ["tg://resolve?domain=ada&profile"])
+    assert follow("openmessage", user_id="42") == (True, ["tg://resolve?domain=ada"])
+    PEERS[44] = {"type": "user", "bare_id": "44", "name": "Phone only", "phone": "4915"}
+    assert follow("user", id="44") == (True, ["tg://resolve?phone=4915&profile"])
     assert follow("user", id="43") == (True, []), "nobody to open without a username"
     assert follow("user", id="x") == (False, []) and follow("openmessage", chat_id="5") == (False, [])
     assert follow("resolve", domain="ada") == (False, []), "other links stay untouched"
@@ -208,10 +222,11 @@ def test_deep_links():
     extera_host.set_setting(record.id, "sender", False)
     assert menu(-1234567890, 9) == {}
     settings = record.instance.create_settings()
-    assert len(settings) == 11
+    assert len(settings) == 14
     with extera_host._plugin_context(record.id):
         settings[1].on_change(False)
-    assert not extera_host._menu_list({"type": "PROFILE_ACTION_MENU"}) and extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
+    assert [i["text"] for i in extera_host._menu_list({"type": "PROFILE_ACTION_MENU"})] == ["Copy Public Link", "Copy Phone Link"]
+    assert extera_host._menu_list({"type": "CHAT_ACTION_MENU"})
     extera_host._deactivate(record)
 
 
