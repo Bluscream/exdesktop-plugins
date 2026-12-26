@@ -17,7 +17,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "user_utils"
 __name__ = "User Utils"
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 __description__ = "Adds Copy Profile as Markdown and Set Label to the profile menu. Tags people in groups with your own labels, their account type and their datacenter."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -49,6 +49,7 @@ LABEL_COLORS = (("Red", "#E05A5A"), ("Orange", "#E5A64E"), ("Green", "#7BC862"),
                 ("Purple", "#A695E7"), ("Gray", "#8A939B"))
 MAX_LABEL = 32
 LOOKUP_DELAY = 1.5
+ANSWER_TIMEOUT = 30
 MAX_LOOKUPS = 100
 MAX_REMEMBERED = 50000
 FLAGS = (("bot", "Bot"), ("premium", "Premium"), ("verified", "Verified"), ("support", "Support"),
@@ -123,6 +124,7 @@ class Datacenters:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.stopped = threading.Event()
+        self.answered = threading.Event()
         try:
             with open(path, encoding="utf-8") as saved:
                 self.known = {int(user): dc for user, dc in json.load(saved).items() if dc in DATACENTERS}
@@ -147,6 +149,7 @@ class Datacenters:
     def stop(self):
         self.stopped.set()
         self.wake.set()
+        self.answered.set()
 
     def _run(self):
         while not self.stopped.is_set():
@@ -194,13 +197,19 @@ class Datacenters:
 
     def _ask(self, people):
         answered, answer = threading.Event(), []
+        self.answered = answered
 
         def on_answer(response, error):
             answer.extend((response, error))
             answered.set()
 
         send_request(TLRPC.TL_users_getUsers(id=people), on_answer)
-        if not answered.wait(30):
+        if not self.stopped.is_set():
+            answered.wait(ANSWER_TIMEOUT)
+        if not answer:
+            # Telegram answers late after being offline, when nobody listens anymore, so ask again when they show up.
+            with self.lock:
+                self.asked.difference_update(person.user_id for person in people)
             return []
         response, error = answer
         if error is None:

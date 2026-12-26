@@ -23,10 +23,20 @@ PEERS = {42: {"type": "user", "bare_id": "42", "name": "Ada L_ove", "username": 
               "phone": "491701234567", "about": "Math\n*Engines*", "premium": True},
          -5: {"type": "chat", "bare_id": "5", "name": "Small"},
          -1234567890: {"type": "channel", "bare_id": "1234567890", "name": "Big", "megagroup": True, "members": 12}}
-copied, opened, alerts = [], [], []
+copied, opened, alerts, logs = [], [], [], []
 extera = types.ModuleType("_extera")
-extera.peer_info = lambda ident: json.dumps(PEERS.get(ident, {}))
+
+
+
+def peer_info(ident):
+    # The real client makes up an empty person or channel for an id it has never seen (ResolveDialog in exd_plugins.cpp).
+    unknown = {"type": "user" if ident > 0 else "channel", "bare_id": str(abs(ident)), "name": ""}
+    return json.dumps(PEERS.get(ident, unknown if ident else {}))
+
+
+extera.peer_info = peer_info
 extera.copy = copied.append
+extera.log = logs.append
 extera.open_url = opened.append
 extera.show_alert = lambda *args: alerts.append(args)
 extera.sbx_owner = extera.sbx_push = extera.sbx_pop = None
@@ -66,7 +76,7 @@ def install(name):
 
 def click(kind, dialog, text=None):
     [item] = [i for i in extera_host._menu_list({"type": kind, "dialog_id": dialog}) if text in (None, i["text"])]
-    extera_host._menu_click({"id": item["id"], "context": {"dialog_id": dialog}})
+    extera_host._menu_click({"id": item["id"], "context": {"peer": dialog}})
     return item
 
 
@@ -169,7 +179,7 @@ def test_deep_links():
         items = extera_host._menu_list({"type": "MESSAGE_CONTEXT_MENU", "dialog_id": dialog, "message_id": ident})
         result = {}
         for item in items:
-            extera_host._menu_click({"id": item["id"], "context": {"dialog_id": dialog, "message_id": ident}})
+            extera_host._menu_click({"id": item["id"], "context": {"peer": dialog, "message_id": ident}})
             result[item["text"]] = copied.pop()
         return result
     for dialog, link in ((42, "tg://openmessage?user_id=42"), (-1234567890, "https://t.me/c/1234567890/1"), (-5, "tg://chat?id=-5")):
@@ -216,6 +226,10 @@ def test_deep_links():
     assert follow("user", id="44") == (True, ["tg://resolve?phone=4915&profile"])
     assert follow("user", id="43") == (True, []), "nobody to open without a username"
     assert follow("user", id="x") == (False, []) and follow("openmessage", chat_id="5") == (False, [])
+    logged = len(logs)
+    assert follow("user", id="²") == (False, []) and logs[logged:] == [], "not every digit is a number: %s" % logs[logged:]
+    assert follow("user", id="42", name="x") == (True, ["tg://resolve?domain=ada&profile"]), "other parameters change nothing"
+    assert follow("USER", id="42") == (True, ["tg://resolve?domain=ada&profile"])
     assert follow("resolve", domain="ada") == (False, []), "other links stay untouched"
     extera_host.set_setting(record.id, "open_links", False)
     assert follow("user", id="42") == (False, [])
@@ -315,6 +329,31 @@ def test_datacenter_lookups_recover():
     centers.asked = {1, 2}
     centers.get(3, -1234567890, 7)
     assert centers.asked == {3}, "the list of people asked about does not grow forever"
+    extera_host._deactivate(record)
+
+
+def test_datacenter_lookups_without_answer():
+    extera.ui_command = lambda raw: "{}"
+    extera_host.set_setting("user_utils", "dc_tags", True)
+    PEERS.update({ident: {"type": "user", "bare_id": str(ident), "access_hash": "9", "name": "Silent"} for ident in (80, 81)})
+    asked = []
+
+    def start(timeout):
+        record = install("user_utils")
+        module = sys.modules[record.id]
+        module.LOOKUP_DELAY, module.ANSWER_TIMEOUT = 0.1, timeout
+        module.send_request = lambda request, callback, account=None: asked.append([person.user_id for person in request.id])
+        return record, record.instance._datacenters
+    record, centers = start(30)
+    centers.get(80, -1234567890, 7)
+    assert wait_for(lambda: asked == [[80]]), asked
+    extera_host._deactivate(record)
+    time.sleep(0.5)
+    assert not [t for t in threading.enumerate() if t.name == "user-utils"], "unloading does not wait for Telegram"
+
+    record, centers = start(0.3)
+    centers.get(81, -1234567890, 7)
+    assert wait_for(lambda: asked == [[80], [81]] and 81 not in centers.asked), "asked again later, because an answer after the wait is lost"
     extera_host._deactivate(record)
 
 

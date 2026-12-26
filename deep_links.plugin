@@ -12,7 +12,7 @@ from ui.settings import Divider, Header, Selector, Switch
 
 __id__ = "deep_links"
 __name__ = "Deep Links"
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 __description__ = "Adds Copy Link entries where Telegram has none: profiles, chats, message senders, topics, the source of forwards, and message links by id. Also opens links to people by id."
 __author__ = "Bluscream"
 __icon__ = "exteraPlugins/1"
@@ -58,7 +58,6 @@ MESSAGE_LINKS = (
 )
 FIRST_ACTION = 0x4C494E4B  # any number other plugins are unlikely to use
 
-
 def channel_post(channel_id, post_id):
     """A public link if there is one, because it opens for everybody."""
     channel = get_messages_controller().getChat(channel_id)
@@ -79,18 +78,19 @@ class DeepLinksPlugin(BasePlugin):
         self.hook_all_methods(chat, "processSelectedOption", before=self._picked)
         for host, name in PATTERNS["user_hosts"].items():
             self.add_intent_hook(IntentsManager.HandlerInfo(
-                lambda query_args, host=host, name=name: self._open_user(query_args[name], host != PATTERNS["chat_host"]),
-                scheme="tg", host=host, required_path_args_names=[name]))
+                self._open_user, scheme="tg", host=host, required_path_args_names=[name]))
 
-    def _open_user(self, user_id, profile):
+    def _open_user(self, host, query_args):
         """Open somebody by username or phone number, because exDesktop has no way to open a person by id."""
-        if not self.get_setting("open_links", True) or not user_id.isdigit():
+        host = host.lower()  # the client matches hosts in any case
+        user_id = query_args[PATTERNS["user_hosts"][host]]
+        if not self.get_setting("open_links", True) or not user_id.isdecimal():
             return False
         user = get_messages_controller().getUser(int(user_id))
         for key, link in PATTERNS["open"].items():
             value = getattr(user, key, None)
             if value:
-                Browser.openUrl(None, link % value + (PATTERNS["open_profile"] if profile else ""))
+                Browser.openUrl(None, link % value + ("" if host == PATTERNS["chat_host"] else PATTERNS["open_profile"]))
                 return True
         BulletinHelper.show_info("exDesktop can only open people it knows, by their username or visible phone number.")
         return True
@@ -104,6 +104,7 @@ class DeepLinksPlugin(BasePlugin):
             copy = {"public": self._copy_public, "phone": self._copy_phone}.get(key, self._copy_peer)
             self._menus[key] = self.add_menu_item(MenuItemData(
                 menu_type=menu, text=text, icon="msg_link", on_click=copy, priority=len(MENU_LINKS) - index))
+
     def _user_link(self, user_id):
         return list(PATTERNS["user_links"].values())[self.get_setting("link_app", 0)] % user_id
 
